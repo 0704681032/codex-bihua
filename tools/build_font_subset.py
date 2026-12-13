@@ -15,8 +15,15 @@ Corpus = every character the app can ever show:
                                 harmless)
   * packaged JSON data       — chars_index / radicals / stroke_names /
                                 references shards / words (raw, decoded)
+  * stroke shards            — pinyin, radical, gloss and stroke names are
+                                rendered on the detail page, and they are
+                                not all repeated in chars_index.json
   * pinyin tone letters      — ā á ǎ à ē é ě è ō ó ǒ ò ū ú ǔ ù ǖ ǘ ǚ ǜ
   * full CJK punctuation and fullwidth forms blocks
+
+test/bundled_font_coverage_test.dart fails when the fonts lack a displayed
+character; re-running this script must be enough to fix that, so the corpus
+here has to keep covering everything that test reads.
 
 Usage:
   python3 tools/build_font_subset.py <NotoSansSC[wght].ttf> <out_dir>
@@ -46,6 +53,7 @@ DATA_FILES = [
     "assets/data/words.json",
 ]
 REFERENCE_DIR = "assets/data/references"
+SHARD_DIR = "assets/data/shards"
 EXTRA_TEXT = (
     "abcdefghijklmnopqrstuvwxyz"
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -63,6 +71,8 @@ def collect_corpus() -> str:
         if path.exists():
             parts.append(path.read_text(encoding="utf-8"))
     for path in sorted((REPO / REFERENCE_DIR).rglob("*.json")):
+        parts.append(path.read_text(encoding="utf-8"))
+    for path in sorted((REPO / SHARD_DIR).rglob("*.json")):
         parts.append(path.read_text(encoding="utf-8"))
     for path in sorted((REPO / "lib").rglob("*.dart")):
         parts.append(path.read_text(encoding="utf-8"))

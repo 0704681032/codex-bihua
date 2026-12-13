@@ -2,13 +2,16 @@ import 'dart:async';
 
 import 'package:bihua/features/detail/application/reference_data.dart';
 import 'package:bihua/features/detail/presentation/detail_page.dart';
+import 'package:bihua/features/detail/presentation/widgets/stroke_canvas.dart';
 import 'package:bihua/features/dictionary/application/dictionary_providers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'helpers/fake_dictionary_repository.dart';
 import 'helpers/reference_overrides.dart';
+import 'helpers/semantics_nodes.dart';
 
 void main() {
   testWidgets('detail page play button toggles play state', (tester) async {
@@ -169,5 +172,134 @@ void main() {
     expect(find.text('火山'), findsNothing);
 
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('playback repaints only the main canvas', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 2200));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+          ...detailReferenceOverrides(<String>['笔']),
+        ],
+        child: const MaterialApp(
+          home: DetailPage(char: '笔'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final provider = DetailPage.lastPlayerProvider!;
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(DetailPage)));
+    // 从头重放作为确定起点。推进全部走显式的 advance*()，不依赖真实计时器。
+    container.read(provider.notifier).reset();
+    container.read(provider.notifier).togglePlay();
+    await tester.pump();
+
+    final canvases = find.byType(StrokeCanvas);
+    final canvasCount = canvases.evaluate().length;
+    expect(canvasCount, 11, reason: '一个主画布 + 每笔一个缩略图');
+
+    RenderRepaintBoundary boundaryOf(int i) =>
+        tester.renderObject<RenderRepaintBoundary>(
+          find
+              .descendant(
+                of: canvases.at(i),
+                matching: find.byType(RepaintBoundary),
+              )
+              .first,
+        );
+    // 框架的重绘计数器：每次这个重绘边界重画都会 +1，先清零再统计。
+    int repaintsOf(int i) {
+      final boundary = boundaryOf(i);
+      return boundary.debugSymmetricPaintCount +
+          boundary.debugAsymmetricPaintCount;
+    }
+
+    var mainIndex = 0;
+    for (var i = 1; i < canvasCount; i += 1) {
+      if (tester.getSize(canvases.at(i)).width >
+          tester.getSize(canvases.at(mainIndex)).width) {
+        mainIndex = i;
+      }
+    }
+    for (var i = 0; i < canvasCount; i += 1) {
+      boundaryOf(i).debugResetMetrics();
+    }
+    // 页面级边界（路由内容的最外层 RepaintBoundary）：它一重画，整页都要重新录制。
+    final pageBoundary = tester.renderObject<RenderRepaintBoundary>(
+      find
+          .ancestor(of: find.byType(DetailPage), matching: find.byType(RepaintBoundary))
+          .first,
+    );
+    pageBoundary.debugResetMetrics();
+    expect(pageBoundary.size.width, 430, reason: '确认拿到的是整页的边界');
+    expect(canvases.hitTestable(), findsNWidgets(canvasCount),
+        reason: '所有画布都应在屏内，否则计数没有意义');
+
+    final sectionTitle = tester.element(find.text('基本信息'));
+    var sectionTitleRebuilds = 0;
+    debugOnRebuildDirtyWidget = (element, _) {
+      if (identical(element, sectionTitle)) {
+        sectionTitleRebuilds += 1;
+      }
+    };
+
+    for (var step = 0; step < 5; step += 1) {
+      container.read(provider.notifier).advanceSeconds(0.02);
+      await tester.pump();
+    }
+    debugOnRebuildDirtyWidget = null;
+
+    for (var i = 0; i < canvasCount; i += 1) {
+      if (i == mainIndex) {
+        expect(repaintsOf(i), 5, reason: '主画布每步都应重绘');
+        continue;
+      }
+      expect(repaintsOf(i), 0, reason: '播放时笔顺表缩略图不应重绘（第 $i 个画布）');
+    }
+    expect(sectionTitleRebuilds, 0, reason: '播放不应重建页面其余部分');
+    expect(
+      pageBoundary.debugSymmetricPaintCount + pageBoundary.debugAsymmetricPaintCount,
+      0,
+      reason: '播放时整页图层不应重画（控制按钮的 Ink 每次重建都会触发）',
+    );
+
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('each stroke table tile reads as one labelled button', (tester) async {
+    final handle = tester.ensureSemantics();
+    try {
+      await tester.binding.setSurfaceSize(const Size(430, 1400));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            dictionaryRepositoryProvider
+                .overrideWithValue(FakeDictionaryRepository()),
+            ...detailReferenceOverrides(<String>['火']),
+          ],
+          child: const MaterialApp(
+            home: DetailPage(char: '火'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 画布里的图形读不出来，整格并成一个节点：第几笔 + 名称 + 可点击。
+      // fake 字库没有 medianPoints，笔画名退化为「第N笔」，不重复念。
+      final tileLabels = semanticsNodes(
+        tester,
+        (data) =>
+            data.label.startsWith('第') && data.hasAction(SemanticsAction.tap),
+      ).map((data) => data.label);
+      expect(tileLabels, <String>['第1笔', '第2笔', '第3笔', '第4笔']);
+
+      await tester.binding.setSurfaceSize(null);
+    } finally {
+      handle.dispose();
+    }
   });
 }

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -6,6 +7,8 @@ import 'core/application/brightness_controller.dart';
 import 'core/router/app_router.dart';
 import 'core/router/web_url.dart' as web_url;
 import 'core/theme/app_theme.dart';
+
+const String _appTitle = '汉字笔画';
 
 class HanziStrokeApp extends ConsumerStatefulWidget {
   const HanziStrokeApp({super.key});
@@ -73,7 +76,7 @@ class _HanziStrokeAppState extends ConsumerState<HanziStrokeApp> {
 
     return MaterialApp(
       debugShowCheckedModeBanner: false,
-      title: '汉字笔画',
+      title: _appTitle,
       theme: buildAppTheme(),
       // Material 内置组件（文本选择菜单、日期控件等）跟随中文。
       locale: const Locale('zh'),
@@ -88,17 +91,21 @@ class _HanziStrokeAppState extends ConsumerState<HanziStrokeApp> {
       navigatorObservers: <NavigatorObserver>[_routeObserver],
       onGenerateRoute: AppRouter.onGenerateRoute,
       builder: (context, child) {
-        return Stack(
-          children: <Widget>[
-            if (child != null) child,
-            if (dimOpacity > 0)
-              IgnorePointer(
-                child: ColoredBox(
-                  color: Color.fromRGBO(0, 0, 0, dimOpacity),
-                  child: const SizedBox.expand(),
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          // 根部兜底：当前页面没有 AppBar（如首页）时状态栏也有明确样式。
+          value: statusOverlayStyle,
+          child: Stack(
+            children: <Widget>[
+              if (child != null) child,
+              if (dimOpacity > 0)
+                IgnorePointer(
+                  child: ColoredBox(
+                    color: Color.fromRGBO(0, 0, 0, dimOpacity),
+                    child: const SizedBox.expand(),
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         );
       },
     );
@@ -132,6 +139,9 @@ class _UrlSyncObserver extends NavigatorObserver {
   void _sync(Route<dynamic>? route) {
     final char = AppRouter.charFromRoute(route?.settings.name);
     onCharChanged(char);
+    web_url.setDocumentTitle(
+      char == null ? _appTitle : '「$char」的笔顺 - $_appTitle',
+    );
     if (char == null) {
       web_url.syncHomeUrl();
     } else {

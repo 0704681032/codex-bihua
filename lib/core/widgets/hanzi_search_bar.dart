@@ -30,12 +30,16 @@ class HanziSearchBar extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          InkWell(
-            onTap: onSearchTap,
-            borderRadius: BorderRadius.circular(20),
-            child: const Padding(
-              padding: EdgeInsets.all(6),
-              child: Icon(Icons.search_rounded, color: AppPalette.primaryBrown, size: 38),
+          // 纯图标按钮没有可读文字，靠 tooltip 给读屏和长按一个名字。
+          Tooltip(
+            message: '查询',
+            child: InkWell(
+              onTap: onSearchTap,
+              borderRadius: BorderRadius.circular(20),
+              child: const Padding(
+                padding: EdgeInsets.all(6),
+                child: Icon(Icons.search_rounded, color: AppPalette.primaryBrown, size: 38),
+              ),
             ),
           ),
           const SizedBox(width: 8),
@@ -60,12 +64,15 @@ class HanziSearchBar extends StatelessWidget {
               ),
             ),
           ),
-          InkWell(
-            onTap: onCameraTap,
-            borderRadius: BorderRadius.circular(20),
-            child: const Padding(
-              padding: EdgeInsets.all(6),
-              child: Icon(Icons.photo_camera_rounded, color: Color(0xFFEF9A00), size: 40),
+          Tooltip(
+            message: '拍照识字',
+            child: InkWell(
+              onTap: onCameraTap,
+              borderRadius: BorderRadius.circular(20),
+              child: const Padding(
+                padding: EdgeInsets.all(6),
+                child: Icon(Icons.photo_camera_rounded, color: Color(0xFFEF9A00), size: 40),
+              ),
             ),
           ),
         ],

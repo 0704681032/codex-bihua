@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/dashed_line.dart' as dashed;
 import '../../../dictionary/domain/character_entry.dart';
-import '../../../dictionary/domain/stroke_path.dart';
 import '../../application/stroke_geometry.dart';
 import '../../application/stroke_player_state.dart';
 import '../../application/stroke_reveal.dart';
@@ -55,11 +54,9 @@ class _StrokeCanvasState extends State<StrokeCanvas> {
         child: RepaintBoundary(
           child: CustomPaint(
             painter: _StrokeCanvasPainter(
-              paths: _geometry.paths,
-              strokes: widget.entry.strokes,
+              geometry: _geometry,
               flipYAxis: widget.entry.flipYAxis,
               state: widget.playerState,
-              brushStamps: _geometry.brushStamps,
             ),
           ),
         ),
@@ -70,26 +67,26 @@ class _StrokeCanvasState extends State<StrokeCanvas> {
 
 class _StrokeCanvasPainter extends CustomPainter {
   const _StrokeCanvasPainter({
-    required this.paths,
-    required this.strokes,
+    required this.geometry,
     required this.flipYAxis,
     required this.state,
-    required this.brushStamps,
   });
 
   static const double _viewBoxSize = 1024;
 
-  final List<Path> paths;
-  final List<StrokePath> strokes;
+  final StrokeGeometry geometry;
   final bool flipYAxis;
   final StrokePlayerState state;
-  final List<List<BrushStamp>> brushStamps;
 
   @override
   void paint(Canvas canvas, Size size) {
     _drawGuide(canvas, size);
 
-    final sourceBounds = _computeSourceBounds(paths, flipYAxis);
+    final paths = geometry.paths;
+    final brushStamps = geometry.brushStamps;
+    final closedFlags = geometry.closedFlags;
+
+    final sourceBounds = _sourceBounds();
     if (sourceBounds == null) {
       return;
     }
@@ -134,6 +131,7 @@ class _StrokeCanvasPainter extends CustomPainter {
       _paintStrokeShape(
         canvas: canvas,
         path: paths[i],
+        closed: closedFlags[i],
         color: AppPalette.strokeBlack,
         linePaint: linePaint,
         fillPaint: fillPaint,
@@ -156,6 +154,7 @@ class _StrokeCanvasPainter extends CustomPainter {
         _paintStrokeShape(
           canvas: canvas,
           path: paths[i],
+          closed: closedFlags[i],
           color: AppPalette.strokeBlack,
           linePaint: linePaint,
           fillPaint: fillPaint,
@@ -179,8 +178,8 @@ class _StrokeCanvasPainter extends CustomPainter {
           brushStamps[state.currentStrokeIndex].isNotEmpty) {
         // Clip the real outline by the swept reveal brush: the red is
         // bounded by the glyph itself while following the pen exactly.
-        final sweep =
-            StrokeReveal.sweptCapsule(brushStamps[state.currentStrokeIndex], progress);
+        final sweep = StrokeReveal.sweptCapsule(
+            brushStamps[state.currentStrokeIndex], progress);
         canvas.save();
         canvas.clipPath(sweep);
         final redFill = Paint()
@@ -191,8 +190,9 @@ class _StrokeCanvasPainter extends CustomPainter {
       } else {
         // Fallback for open/synthetic paths without median data.
         final redPaint = Paint()
-          ..style =
-              _isClosedPath(current) ? PaintingStyle.fill : PaintingStyle.stroke
+          ..style = closedFlags[state.currentStrokeIndex]
+              ? PaintingStyle.fill
+              : PaintingStyle.stroke
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round
           ..strokeWidth = lineStrokeWidth
@@ -208,11 +208,12 @@ class _StrokeCanvasPainter extends CustomPainter {
   void _paintStrokeShape({
     required Canvas canvas,
     required Path path,
+    required bool closed,
     required Color color,
     required Paint linePaint,
     required Paint fillPaint,
   }) {
-    if (_isClosedPath(path)) {
+    if (closed) {
       fillPaint.color = color;
       canvas.drawPath(path, fillPaint);
       return;
@@ -221,36 +222,22 @@ class _StrokeCanvasPainter extends CustomPainter {
     canvas.drawPath(path, linePaint);
   }
 
-  bool _isClosedPath(Path path) {
-    for (final metric in path.computeMetrics()) {
-      if (metric.isClosed) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  Rect? _computeSourceBounds(List<Path> paths, bool flipYAxis) {
-    Rect? bounds;
-    for (final path in paths) {
-      var pathBounds = path.getBounds();
-      if (flipYAxis && !pathBounds.isEmpty) {
-        pathBounds = Rect.fromLTWH(
-          pathBounds.left,
-          _viewBoxSize - pathBounds.bottom,
-          pathBounds.width,
-          pathBounds.height,
-        );
-      }
-      if (pathBounds.isEmpty) {
-        continue;
-      }
-      bounds = bounds == null ? pathBounds : bounds.expandToInclude(pathBounds);
-    }
-
-    if (bounds == null) {
+  /// Glyph-space bounds mapped through the optional y flip, with the same
+  /// degenerate-axis guard the fit math has always had. A flip is a
+  /// reflection, so flipping the union equals the union of flipped bounds.
+  Rect? _sourceBounds() {
+    final raw = geometry.rawBounds;
+    if (raw == null) {
       return null;
     }
+    final bounds = flipYAxis
+        ? Rect.fromLTWH(
+            raw.left,
+            _viewBoxSize - raw.bottom,
+            raw.width,
+            raw.height,
+          )
+        : raw;
 
     final safeWidth = (bounds.width <= 0 ? 1 : bounds.width).toDouble();
     final safeHeight = (bounds.height <= 0 ? 1 : bounds.height).toDouble();
@@ -289,6 +276,11 @@ class _StrokeCanvasPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _StrokeCanvasPainter oldDelegate) {
-    return oldDelegate.paths != paths || oldDelegate.state != state;
+    // Geometry comes from a cache keyed by content, so identity means
+    // "same glyph". State is compared by value: a thumbnail rebuilt with
+    // an equal state must not repaint.
+    return !identical(oldDelegate.geometry, geometry) ||
+        oldDelegate.flipYAxis != flipYAxis ||
+        oldDelegate.state != state;
   }
 }

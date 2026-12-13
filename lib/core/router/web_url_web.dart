@@ -91,6 +91,11 @@ void syncHomeUrl() {
   _pushUrl('#/');
 }
 
+/// 标签页标题。`MaterialApp.title` 只在启动时设一次，不会跟着路由变。
+void setDocumentTitle(String title) {
+  web.document.title = title;
+}
+
 /// Pushes a history entry so the browser back button stays inside the
 /// app instead of leaving it (the old replaceState approach kept only a
 /// single entry). Skips when the URL already matches — popstate-driven

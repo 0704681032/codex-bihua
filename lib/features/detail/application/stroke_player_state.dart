@@ -40,6 +40,44 @@ class StrokePlayerState {
 
   bool get completed => currentStrokeIndex >= totalStrokes;
 
+  /// Value equality: painters and providers compare states with `!=`, so a
+  /// rebuilt widget holding identical values must read as unchanged.
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    return other is StrokePlayerState &&
+        other.currentStrokeIndex == currentStrokeIndex &&
+        other.isPlaying == isPlaying &&
+        other.speed == speed &&
+        other.progress == progress &&
+        other.totalStrokes == totalStrokes &&
+        _sameWeights(other.strokeWeights);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        currentStrokeIndex,
+        isPlaying,
+        speed,
+        progress,
+        totalStrokes,
+        Object.hashAll(strokeWeights),
+      );
+
+  bool _sameWeights(List<double> other) {
+    if (other.length != strokeWeights.length) {
+      return false;
+    }
+    for (var i = 0; i < other.length; i += 1) {
+      if (other[i] != strokeWeights[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   double weightAt(int index) {
     if (index < 0 || index >= strokeWeights.length) {
       return 1;

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 
 class AppPalette {
   static const Color pageBg = Color(0xFFF8F2F2);
@@ -15,6 +16,20 @@ class AppPalette {
   static const Color white = Colors.white;
 }
 
+/// 状态栏：与应用背景同色 + 深色图标。首页没有 AppBar，这个样式由应用
+/// 根部的 AnnotatedRegion 给出（见 app.dart）；Android 15+ 强制边到边后
+/// 不设的话首页顶部的时间、电量可能是白字压在浅底上。
+///
+/// 导航栏字段留空 = 不改动系统默认：Android 7.x 不支持深色导航栏图标。
+const SystemUiOverlayStyle statusOverlayStyle = SystemUiOverlayStyle(
+  statusBarColor: AppPalette.pageBg,
+  statusBarIconBrightness: Brightness.dark,
+  statusBarBrightness: Brightness.light,
+);
+
+/// 随包中文字体（见 pubspec fonts 段）。
+const String appFontFamily = 'NotoSansSC';
+
 ThemeData buildAppTheme() {
   final colorScheme = ColorScheme.fromSeed(
     seedColor: AppPalette.primaryBrown,
@@ -28,7 +43,7 @@ ThemeData buildAppTheme() {
   return ThemeData(
     useMaterial3: true,
     // 随包中文字体（见 pubspec fonts 段），避免运行时 CDN 字体缺失。
-    fontFamily: 'NotoSansSC',
+    fontFamily: appFontFamily,
     colorScheme: colorScheme,
     scaffoldBackgroundColor: AppPalette.pageBg,
     textTheme: const TextTheme(
@@ -43,12 +58,18 @@ ThemeData buildAppTheme() {
         fontWeight: FontWeight.w700,
       ),
     ),
+    // ⚠️ 这两个样式必须自己带 fontFamily。AppBar 和 SnackBar 是把它们直接
+    // 当 DefaultTextStyle 用的，不会并入主题的 fontFamily：不带的话文字会
+    // 落到引擎默认字族，Web 上中文全靠运行时从 gstatic 下载回退字体，
+    // 连不上就整行不显示（详情页标题曾是空白）。
     appBarTheme: const AppBarTheme(
       backgroundColor: AppPalette.pageBg,
       foregroundColor: AppPalette.textMain,
       elevation: 0,
       centerTitle: true,
+      systemOverlayStyle: statusOverlayStyle,
       titleTextStyle: TextStyle(
+        fontFamily: appFontFamily,
         color: AppPalette.textMain,
         fontWeight: FontWeight.w700,
         fontSize: 20,
@@ -57,7 +78,10 @@ ThemeData buildAppTheme() {
     snackBarTheme: const SnackBarThemeData(
       behavior: SnackBarBehavior.floating,
       backgroundColor: AppPalette.primaryBrown,
-      contentTextStyle: TextStyle(color: AppPalette.white),
+      contentTextStyle: TextStyle(
+        fontFamily: appFontFamily,
+        color: AppPalette.white,
+      ),
     ),
   );
 }

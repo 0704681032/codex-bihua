@@ -43,6 +43,9 @@ class CharacterEntry {
       strokes: parsedStrokes,
       examples: ((json['examples'] as List<dynamic>?) ?? const <dynamic>[])
           .whereType<String>()
+          // 数据里的不换行空格换成普通空格：随包字体没有这个字形，Web 上
+          // 会触发运行时回退字体下载（连不上时显示成豆腐块）。
+          .map((it) => it.replaceAll('\u00A0', ' '))
           .map((it) => it.trim())
           .where((it) => it.isNotEmpty)
           .toList(growable: false),

@@ -23,6 +23,20 @@ import '../application/stroke_player_controller.dart';
 import '../application/stroke_player_state.dart';
 import 'widgets/stroke_canvas.dart';
 
+/// Whether a `FlutterTts.setLanguage` result means "language is available".
+///
+/// Platforms disagree on how to report a missing voice: Android answers
+/// 1 / 0 and never throws, web always answers 1, Apple platforms throw.
+@visibleForTesting
+bool isTtsLanguageResultAccepted(dynamic result) {
+  if (result == null) {
+    // A platform that resolves without a value only reports failure by
+    // throwing, and the caller has already ruled that out.
+    return true;
+  }
+  return result == true || result == 1;
+}
+
 class DetailPage extends ConsumerStatefulWidget {
   const DetailPage({super.key, required this.char});
 
@@ -38,7 +52,8 @@ class DetailPage extends ConsumerStatefulWidget {
   ConsumerState<DetailPage> createState() => _DetailPageState();
 }
 
-class _DetailPageState extends ConsumerState<DetailPage> {
+class _DetailPageState extends ConsumerState<DetailPage>
+    with WidgetsBindingObserver {
   static const Map<String, List<String>> _presetWords = <String, List<String>>{
     '母': <String>['母亲', '字母', '母子', '母体', '母猪', '酵母'],
     '笔': <String>['毛笔', '画笔', '笔顺', '笔记', '笔画', '执笔'],
@@ -100,6 +115,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _searchController = TextEditingController(text: widget.char);
     _initTts();
   }
@@ -115,9 +131,20 @@ class _DetailPageState extends ConsumerState<DetailPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     unawaited(_stopSpeaking());
     _searchController.dispose();
     super.dispose();
+  }
+
+  /// 页面不可见就停掉朗读:Android 的 TTS 引擎不会因为应用退到后台而
+  /// 自己停下。不用 inactive——下拉通知栏、弹系统对话框都会触发它。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      unawaited(_stopSpeaking());
+    }
   }
 
   Future<void> _initTts() async {
@@ -126,13 +153,11 @@ class _DetailPageState extends ConsumerState<DetailPage> {
 
       // Configure each setting on its own: one unsupported call must not
       // disable voice playback entirely (platforms differ here).
-      try {
-        await tts.setLanguage('zh-CN');
-      } catch (_) {
-        try {
-          await tts.setLanguage('zh');
-        } catch (_) {}
-      }
+      //
+      // A missing Chinese voice is reported by value on Android (1 / 0,
+      // never an exception), so a try/catch alone never falls back to "zh".
+      final languageReady = await _setTtsLanguage(tts, 'zh-CN') ||
+          await _setTtsLanguage(tts, 'zh');
       try {
         await tts.setSpeechRate(0.45);
       } catch (_) {}
@@ -152,7 +177,7 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       }
       setState(() {
         _tts = tts;
-        _ttsAvailable = true;
+        _ttsAvailable = languageReady;
         _ttsInitializing = false;
       });
     } on MissingPluginException {
@@ -163,6 +188,18 @@ class _DetailPageState extends ConsumerState<DetailPage> {
       if (mounted) {
         setState(() => _ttsInitializing = false);
       }
+    }
+  }
+
+  /// Rethrows only [MissingPluginException] (no TTS implementation on this
+  /// platform at all); any other failure means "language not available".
+  Future<bool> _setTtsLanguage(FlutterTts tts, String language) async {
+    try {
+      return isTtsLanguageResultAccepted(await tts.setLanguage(language));
+    } on MissingPluginException {
+      rethrow;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -319,7 +356,6 @@ class _DetailPageState extends ConsumerState<DetailPage> {
           );
           final provider = strokePlayerProvider(key);
           DetailPage.lastPlayerProvider = provider;
-          final playerState = ref.watch(provider);
           final player = ref.read(provider.notifier);
           final autoPlayKey =
               '${key.sessionId}:${entry.char}:${entry.strokes.length}';
@@ -371,12 +407,29 @@ class _DetailPageState extends ConsumerState<DetailPage> {
                         title: '笔顺动画',
                         expanded: true,
                         showToggle: false,
+                        // 播放态每 16ms 变一次:只让动画区重建,页面其余部分
+                        // (搜索栏、笔顺表、组词网格…)不跟着 60Hz 重排。
                         child: Column(
                           children: <Widget>[
-                            StrokeCanvas(
-                                entry: entry, playerState: playerState),
+                            Consumer(
+                              builder: (context, ref, _) => StrokeCanvas(
+                                entry: entry,
+                                playerState: ref.watch(provider),
+                              ),
+                            ),
                             const SizedBox(height: 10),
-                            _buildPlayerControls(playerState, player),
+                            // 控件只在「播放/暂停」「速度」变化时重建:它们的 Ink
+                            // 每次重建都会让整个 Material 重画,整页跟着重录。
+                            Consumer(
+                              builder: (context, ref, _) =>
+                                  _buildPlayerControls(
+                                isPlaying: ref.watch(
+                                    provider.select((s) => s.isPlaying)),
+                                speed: ref.watch(
+                                    provider.select((s) => s.speed)),
+                                controller: player,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -855,10 +908,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
     );
   }
 
-  Widget _buildPlayerControls(
-    StrokePlayerState state,
-    StrokePlayerController controller,
-  ) {
+  /// Depends on [isPlaying] and [speed] only — not on the per-frame
+  /// progress — so the controls stay untouched while a stroke animates.
+  Widget _buildPlayerControls({
+    required bool isPlaying,
+    required double speed,
+    required StrokePlayerController controller,
+  }) {
     return Column(
       children: <Widget>[
         Row(
@@ -873,10 +929,8 @@ class _DetailPageState extends ConsumerState<DetailPage> {
             const SizedBox(width: 8),
             Expanded(
               child: _ActionButton(
-                icon: state.isPlaying
-                    ? Icons.pause_rounded
-                    : Icons.play_arrow_rounded,
-                label: state.isPlaying ? '暂停' : '播放',
+                icon: isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                label: isPlaying ? '暂停' : '播放',
                 onTap: controller.togglePlay,
               ),
             ),
@@ -894,13 +948,13 @@ class _DetailPageState extends ConsumerState<DetailPage> {
         Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            for (final (speed, label) in PlaybackSpeeds.presets)
+            for (final (speedPreset, label) in PlaybackSpeeds.presets)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 child: ChoiceChip(
                   label: Text(label),
-                  selected: (state.speed - speed).abs() < 0.01,
-                  onSelected: (_) => controller.setSpeed(speed),
+                  selected: (speed - speedPreset).abs() < 0.01,
+                  onSelected: (_) => controller.setSpeed(speedPreset),
                   visualDensity: VisualDensity.compact,
                 ),
               ),
@@ -1282,7 +1336,8 @@ class _InfoCell extends StatelessWidget {
   }
 }
 
-class _StrokeTile extends StatelessWidget {
+/// One cell of the stroke table: a finished-stroke preview plus its name.
+class _StrokeTile extends StatefulWidget {
   const _StrokeTile({
     required this.index,
     required this.name,
@@ -1298,40 +1353,72 @@ class _StrokeTile extends StatelessWidget {
   final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) {
-    final previewState = StrokePlayerState(
-      currentStrokeIndex: index,
+  State<_StrokeTile> createState() => _StrokeTileState();
+}
+
+class _StrokeTileState extends State<_StrokeTile> {
+  // The tile only ever shows this one finished stroke. Keeping the same
+  // instance across rebuilds lets the painter skip the tile; building it in
+  // build() repainted every thumbnail (each through a saveLayer) whenever
+  // the parent rebuilt.
+  late StrokePlayerState _previewState = _buildPreviewState();
+
+  StrokePlayerState _buildPreviewState() {
+    return StrokePlayerState(
+      currentStrokeIndex: widget.index,
       isPlaying: false,
       speed: 1,
       progress: 1,
-      totalStrokes: entry.strokes.length,
+      totalStrokes: widget.entry.strokes.length,
     );
+  }
 
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: <Widget>[
-        Text(
-          '第${index + 1}笔',
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+  @override
+  void didUpdateWidget(covariant _StrokeTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.index != widget.index ||
+        oldWidget.entry.strokes.length != widget.entry.strokes.length) {
+      _previewState = _buildPreviewState();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // 没有笔画名数据时 name 本身就是「第N笔」，读屏不必念两遍。
+    final label = widget.name.startsWith('第')
+        ? widget.name
+        : '第${widget.index + 1}笔，${widget.name}';
+    return Semantics(
+      label: label,
+      button: true,
+      excludeSemantics: true,
+      onTap: widget.onTap,
+      child: InkWell(
+        onTap: widget.onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Text(
+              '第${widget.index + 1}笔',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Center(
+              child: SizedBox.square(
+                dimension: widget.tileSize.clamp(0.0, 150.0).toDouble(),
+                child: StrokeCanvas(entry: widget.entry, playerState: _previewState),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              widget.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15),
+            ),
+          ],
         ),
-        const SizedBox(height: 6),
-        Center(
-          child: SizedBox.square(
-            dimension: tileSize.clamp(0.0, 150.0).toDouble(),
-            child: StrokeCanvas(entry: entry, playerState: previewState),
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 15),
-        ),
-        ],
       ),
     );
   }

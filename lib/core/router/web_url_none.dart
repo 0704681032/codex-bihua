@@ -11,4 +11,6 @@ void syncDetailUrl(String char) {}
 
 void syncHomeUrl() {}
 
+void setDocumentTitle(String title) {}
+
 void configureEngineUrlStrategy() {}

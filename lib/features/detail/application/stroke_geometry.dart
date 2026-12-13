@@ -1,7 +1,7 @@
 import 'dart:ui' show Path;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:flutter/material.dart' show Offset;
+import 'package:flutter/material.dart' show Offset, Rect;
 
 import '../../dictionary/domain/character_entry.dart';
 import '../../dictionary/domain/stroke_path.dart';
@@ -15,10 +15,25 @@ import 'stroke_reveal.dart';
 /// 20-stroke character. Sharing one [StrokeGeometry] per glyph via
 /// [StrokeGeometryCache.of] makes that happen exactly once.
 class StrokeGeometry {
-  const StrokeGeometry({required this.paths, required this.brushStamps});
+  const StrokeGeometry({
+    required this.paths,
+    required this.brushStamps,
+    required this.closedFlags,
+    required this.rawBounds,
+  });
 
   final List<Path> paths;
   final List<List<BrushStamp>> brushStamps;
+
+  /// Per path in [paths]: does it close on itself? Closed paths are filled,
+  /// open ones stroked. `computeMetrics()` is not cheap, so it runs once
+  /// here instead of on every frame of playback.
+  final List<bool> closedFlags;
+
+  /// Union of the paths' bounds in glyph coordinates, before the y-axis
+  /// flip. Null when the glyph has no drawable path. Playback-independent,
+  /// so the painter must not recompute it per frame either.
+  final Rect? rawBounds;
 }
 
 /// Small static LRU of per-character geometry (main canvas + stroke table
@@ -73,7 +88,33 @@ class StrokeGeometryCache {
           profiles[i],
         ),
     ];
-    return StrokeGeometry(paths: paths, brushStamps: brushStamps);
+    return StrokeGeometry(
+      paths: paths,
+      brushStamps: brushStamps,
+      closedFlags: <bool>[for (final path in paths) _isClosed(path)],
+      rawBounds: _unionBounds(paths),
+    );
+  }
+
+  static bool _isClosed(Path path) {
+    for (final metric in path.computeMetrics()) {
+      if (metric.isClosed) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Rect? _unionBounds(List<Path> paths) {
+    Rect? bounds;
+    for (final path in paths) {
+      final pathBounds = path.getBounds();
+      if (pathBounds.isEmpty) {
+        continue;
+      }
+      bounds = bounds == null ? pathBounds : bounds.expandToInclude(pathBounds);
+    }
+    return bounds;
   }
 
   static List<Offset>? _medianOffsetsOf(StrokePath stroke) {
