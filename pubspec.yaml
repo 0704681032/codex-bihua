@@ -36,6 +36,13 @@ flutter:
         - asset: assets/fonts/NotoSansSC-Regular.ttf
         - asset: assets/fonts/NotoSansSC-Bold.ttf
           weight: 700
+    # Web 引擎启动时会自己从 fonts.gstatic.com 下载 Roboto，并且等它下载完
+    # initializeEngine 才返回；只有字体清单里已存在名为 Roboto 的字族时才跳过。
+    # 这里随包放一个 20KB 的拉丁字族占位（墙内连不上 gstatic 时会卡在加载页）。
+    # 应用文字全部走 NotoSansSC，不会真的用到它。生成：tools/build_font_shim.py。
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/RobotoShim.ttf
   assets:
     # Light per-char metadata (~435 KB): everything the home page needs.
     - assets/data/chars_index.json

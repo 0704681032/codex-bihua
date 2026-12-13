@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="zh-CN">
 <head>
   <!--
     If you are serving your web app in a path other than the root, change the
@@ -17,22 +17,118 @@
   <base href="$FLUTTER_BASE_HREF">
 
   <meta charset="UTF-8">
-  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="description" content="A new Flutter project.">
+  <meta name="description" content="汉字笔画：查汉字笔顺、看笔画书写动画、听拼音读音，可按拼音、笔画、部首筛选。">
+  <meta name="theme-color" content="#F8F2F2">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:site_name" content="汉字笔画">
+  <meta property="og:title" content="汉字笔画">
+  <meta property="og:description" content="查汉字笔顺、看笔画书写动画、听拼音读音。">
 
   <!-- iOS meta tags & icons -->
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <meta name="apple-mobile-web-app-title" content="bihua">
-  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="汉字笔画">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 
   <!-- Favicon -->
-  <link rel="icon" type="image/png" href="favicon.png"/>
+  <link rel="icon" type="image/png" sizes="16x16" href="favicon.png"/>
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png"/>
 
-  <title>bihua</title>
+  <!--
+    中文字体随包（约 4 MB × 2）。引擎要等 main.dart.js 跑起来才会去取，
+    预加载可以让字体和引擎、渲染器并行下载。路径必须与 FontManifest 里
+    的一致，否则会重复下载。
+  -->
+  <link rel="preload" href="assets/assets/fonts/NotoSansSC-Regular.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="preload" href="assets/assets/fonts/NotoSansSC-Bold.ttf" as="font" type="font/ttf" crossorigin>
+
+  <title>汉字笔画</title>
   <link rel="manifest" href="manifest.json">
+
+  <!-- 引擎出第一帧之前的占位页；flutter_bootstrap.js 在那之后把它移除。 -->
+  <style>
+    body {
+      margin: 0;
+      background: #F8F2F2;
+    }
+    #flutter-loading {
+      position: fixed;
+      inset: 0;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      background: #F8F2F2;
+      color: #3A2626;
+      font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    }
+    #flutter-loading img {
+      width: 96px;
+      height: 96px;
+      border-radius: 22px;
+    }
+    #flutter-loading .title {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 4px;
+    }
+    #flutter-loading .spinner {
+      width: 26px;
+      height: 26px;
+      box-sizing: border-box;
+      border: 3px solid #EA838A;
+      border-top-color: transparent;
+      border-radius: 50%;
+      animation: flutter-loading-spin 0.9s linear infinite;
+    }
+    #flutter-loading .hint {
+      font-size: 14px;
+      color: #9F4A3C;
+    }
+    #flutter-loading button {
+      display: none;
+      padding: 8px 22px;
+      border: 0;
+      border-radius: 10px;
+      background: #9F4A3C;
+      color: #FFFFFF;
+      font-size: 15px;
+      cursor: pointer;
+    }
+    #flutter-loading[data-state="error"] .spinner,
+    #flutter-loading[data-state="error"] .hint {
+      display: none;
+    }
+    #flutter-loading[data-state="error"] button {
+      display: inline-block;
+    }
+    @keyframes flutter-loading-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #flutter-loading .spinner {
+        animation-duration: 4s;
+      }
+    }
+  </style>
 </head>
 <body>
+  <div id="flutter-loading" role="status" aria-busy="true">
+    <img src="icons/Icon-192.png" width="96" height="96" alt="">
+    <div class="title">汉字笔画</div>
+    <div class="spinner"></div>
+    <div class="hint">正在加载，请稍候…</div>
+    <button type="button">加载失败，点击重试</button>
+  </div>
+
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader
