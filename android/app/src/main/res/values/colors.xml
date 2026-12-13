@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 与 Flutter 侧 AppPalette.pageBg 相同：启动页、状态栏和首页是同一个颜色。 -->
+    <color name="page_bg">#F8F2F2</color>
+</resources>
