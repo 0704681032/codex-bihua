@@ -1,4 +1,32 @@
-# 开发环境备注
+# 汉字笔画（bihua）—— 项目速览与环境备注
+
+「项目速览」每次都先读。往下是按日期累积的环境备注和踩坑记录，改到相关区域之前再查对应小节；带「已解决」「已完成」的小节是历史记录，不是待办。
+
+## 项目速览
+
+- **是什么**：Flutter 应用「汉字笔画」，汉字笔顺学习。首页（9574 字，按拼音 / 部首 / 笔画数筛选）、详情页（笔顺动画、笔顺表、拼音、组词、中英文释义、朗读）。主要平台是 Android 和 Web。包名 `bihua`；Android `applicationId` 仍是 `com.example.bihua`，等最终包名。
+- **目录**：
+  - `lib/core/`：路由、主题、通用控件、`PerfLog`、亮度控制。
+  - `lib/features/{home,detail,dictionary}/`：按功能分目录，内部按层分 `domain`（模型与仓储接口）、`data`（读资产分片）、`application`（Riverpod provider、播放器、几何缓存、笔画分类器）、`presentation`（页面与控件）。详情页集中在一个大文件 `detail_page.dart`。
+  - `assets/data/`：离线字库。`chars_index.json` 启动即加载；`shards/` 是 150 片 × 64 字的笔画数据；`references/` 是同编号的组词与释义。`chars_3500.json`、`stroke_names.json`、`words.json`、`definitions_zh.json` 是数据管线的中间产物，不打包，不要手改。
+  - `tools/`：数据管线与构建脚本（Python）。`test/`：单元与 Widget 测试、金样（`test/goldens`）。`integration_test/` 与 `test_driver/`：浏览器 E2E，只能在 Mac 上跑。`docs/`：方案、指南、复盘。
+- **数据流**：页面通过 `features/dictionary/application/dictionary_providers.dart` 拿仓储和现成的 provider。仓储接口在 `dictionary/domain/dictionary_repository.dart`，唯一实现是 `data/asset_dictionary_repository.dart`。详情页用 `characterByCharProvider` 按字取笔画，组词和释义走 `detail/application/reference_data.dart` 的 `referenceForCharProvider`。分片缺失或损坏抛 `StrokeShardLoadException`；返回 `null` 才表示「字库里没有这个字」。
+- **Web 专属代码的边界**：只有 `core/router/web_url_web.dart` 可以引用 `dart:js_interop` 和 `package:web`，由 `web_url.dart` 条件导入，其他平台落到空实现 `web_url_none.dart`。URL 由这个文件手动管理（`main` 里 `runApp` 之前调 `setUrlStrategy(null)`），深链格式 `#/detail/<字>`。
+- **改之前先读**：
+
+  | 要改什么 | 先读 |
+  |----------|------|
+  | 字库、字形、释义、组词数据 | `docs/字库更新指南.md`（固定流程与提示词） |
+  | Android 构建、签名、真机验证 | `docs/Android打包指南.md` |
+  | Web 入口、随包字体、渲染性能 | `docs/Android与Web全面优化方案-2026-12-12.md`（末尾有实施记录） |
+  | 详情页首开、分片 | `docs/下一步优化方案-2026-08-26.md`、`docs/分片粒度决策-2026-08-26.md` |
+  | 字形数据源升级 | `docs/hanzi-writer-data升级-2026-08-29.md` |
+
+- **约定**：
+  - `flutter analyze` 保持零告警（`flutter_lints` 加 `avoid_print`）。观测耗时用 `PerfLog`，它在 release 构建里是空操作。
+  - 改笔画绘制不应该改变金样；确实要变时先说明原因，再 `--update-goldens`。
+  - 界面文案和文档用中文；代码注释跟随所在文件（现在中英混用）。
+  - 提交信息用英文，格式 `type: summary — details`，正文写清根因和验证了什么。提交和推送只在用户要求时做；用户要求时直接提交到 `main`，不另开分支，也不走 PR（2026-12-13 用户明确要求）。
 
 ## Flutter SDK 路径（两台电脑不同，注意区分）
 
@@ -7,7 +35,7 @@
 | Windows（家用） | `E:\flutter\bin` | 不在 PATH 中，需用完整路径调用，如 `/e/flutter/bin/flutter.bat` |
 | Mac（公司） | `/opt/homebrew/share/flutter/bin/flutter` | Homebrew 安装，`flutter` 已在 PATH，可直接调用 |
 
-## 国内镜像（Windows 下 pub get / run 前先设置）
+## 国内镜像（Windows 下跑任何 flutter 命令前先设置）
 
 ```bash
 export PUB_HOSTED_URL=https://pub.flutter-io.cn
@@ -17,12 +45,23 @@ export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
 ## 常用命令
 
 ```bash
+# 拉依赖
+/e/flutter/bin/flutter.bat pub get
+
+# 静态检查与测试
+/e/flutter/bin/flutter.bat analyze
+/e/flutter/bin/flutter.bat test
+
 # Web 启动（Chrome）
 /e/flutter/bin/flutter.bat run -d chrome --web-port 8765
 
-# 拉依赖
-/e/flutter/bin/flutter.bat pub get
+# Web 发布构建，然后必须跑打包脚本（见下方 2026-12-13 小节）；
+# 加 --serve 顺便起本地预览
+/e/flutter/bin/flutter.bat build web --release
+py tools/package_web.py --serve 8766
 ```
+
+演示或给用户测试一律用最后两行（release 构建 + 打包脚本的预览服务器），不要用 debug 的 `flutter run`，也不要裸起 `python -m http.server`。
 
 ### Mac 端到端测试 / Android 打包备注（2026-08-24 踩坑记录）
 
@@ -71,8 +110,9 @@ export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
 - **本机内嵌浏览器的出帧和截图都不可靠**：窗口不在前台时 `requestAnimationFrame` 被节流，Flutter 界面不更新；在出帧时也可能滞后几秒，截图拿到的还是上一页。核验时等页面里的状态真的变了（而不是等固定毫秒数）再下结论，不要据此判断页面有问题。整页和裁剪截图会拼错位；坐标点击（`cua.click`）后的第一张截图会放大成左上角局部，要触发点击可以在页面里派发 pointer 事件。自动化工具偶尔会把地址改回上一个 hash，也不是应用的问题。
 - **排查「哪段文字在联网取字体」**：本机有代理，回退字体下载得下来，问题被掩盖。在页面里把 `window.fetch` 和 `XMLHttpRequest` 对 `gstatic|googleapis` 的请求一律拒绝来模拟断网，再包一层 `flutterCanvasKit.Paragraph.prototype.unresolvedCodepoints`（段落文字从 `ParagraphBuilder.MakeFromFontCollection` / `MakeFromFontProvider` 返回的 builder 上包 `addText` / `build` 拿到）。先装监测再触发页面；排一个字体里没有的字符做对照，确认监测报得出来。
 - Android 端本轮改动（图标、启动页、清单、签名接线）**还没在 Mac 上构建和真机验证**，清单在 `docs/Android打包指南.md`。
+- **已知的旧问题，尚未修**：组词拼音有两类错误，来自 `tools/build_words_dictionary.py` 的 `tone_syllable`——`iu` 韵母的声调标在了 `i` 上（989 处音节，如「永久 yǒng jǐu」），CC-CEDICT 里写成 `u:` 的 ü 没有转换、原样输出（329 处，如「绿 lu:4」）。修的时候要改脚本并重新生成 `words.json` 和参考分片，按 `docs/字库更新指南.md` 的流程走；本机没有 CC-CEDICT 缓存，需要联网下载。详见方案文档的「实施记录」。
 
-## 明日待办（2026-08-24 已完成 ✅）
+## 已完成（2026-08-24）
 
 - [x] 端到端测试补齐并全绿：integration_test/e2e_test.dart 8 个用例（深链冷启动/首页渲染/搜索全量数据/播放状态机/速度切换/TTS/词卡/浏览器返回前进联动），`flutter drive -d chrome --headless` 全过
 - [x] 修复 setSpeed 钳制上限 3.0 与「快速」预设 3.2 冲突（快速永远无法选中的 bug）
@@ -99,12 +139,13 @@ export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
   （lib 字符串 + 字库/组词/释义 JSON + 拼音音标 + CJK 标点，1.1 万字符）
   裁剪出 ~3.9MB×2 的 TTF，经 pubspec `fonts:` 进 FontManifest，主题设
   `fontFamily: 'NotoSansSC'`。不再依赖 CDN，任何网络确定性渲染。
-  ⚠️ 新增 UI 文案/字库数据后需重跑该脚本，否则新字符仍走 CDN 回退。
+  ⚠️ 新增 UI 文案/字库数据后需重跑该脚本，否则新字符仍走 CDN 回退
+  （`test/bundled_font_coverage_test.dart` 会报出缺的是哪些字）。
 - 注意：`flutter run` debug 服务器连续重启后可能进入坏状态——对它自己
   拉起的 Chrome 正常、对其它浏览器静默白屏（main.dart.js 仅 8.7KB stub、
   控制台零错误、Dart main 不执行）。给用户演示/测试一律用
-  `flutter build web --release` + 静态服务器（如 `python3 -m http.server
-  8766 -d build/web`）。
+  `flutter build web --release` + `py tools/package_web.py --serve 8766`
+  （见「常用命令」）。
 - 已解决（同日）：应用运行中外部修改 hash 不路由。根因两层：
   ① 片段导航（改 hash/点外链）只触发 `hashchange` 不触发 `popstate`，
      而应用只监听了后者 → 补了 `hashchange` 监听（同一条
@@ -149,6 +190,6 @@ export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
 
 ### 后续可选优化
 
-- 首页性能已解决（38MB→435KB 索引启动）。若需进一步优化详情页首开，可把分片粒度从 256 字降到 64 字。
-- `definitions_zh.json` 约 3.9MB，如嫌大可截断 more 字段或按需分片。
+- 首页性能已解决（38MB→435KB 索引启动）。详情页分片粒度也已从 256 字降到 64 字（2026-08-26）。
+- `definitions_zh.json` 约 3.9MB，已不再整包加载：组词和释义按字拆进了 `assets/data/references/`。
 - 数据再生成完整流程见 `docs/字库更新指南.md`（含源头更新、降级行为、测试校验）。
