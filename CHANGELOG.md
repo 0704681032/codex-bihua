@@ -2,6 +2,50 @@
 
 本文件记录项目的重要变更。
 
+## [待发布 2026-12-13]
+
+方案、依据与验证范围见 `docs/Android与Web全面优化方案-2026-12-12.md`。
+应用对外名称统一为「汉字笔画」。
+
+### Web
+- **渲染器不再依赖 gstatic.com**：新增 `web/flutter_bootstrap.js`，CanvasKit 从本站 `canvaskit/` 加载。此前 release 构建每次启动都要从 `www.gstatic.com` 取 5~7MB 的渲染器，连不上就白屏。
+- **启动时不再联网取 Roboto**：Web 引擎会自行从 gstatic 下载 Roboto，并等它下完才初始化。`pubspec.yaml` 声明 `Roboto` 字族（`assets/fonts/RobotoShim.ttf`，20KB，`tools/build_font_shim.py` 生成）后引擎跳过下载。
+- **加载占位页**：`index.html` 内置与应用同色的占位页（图标 + 名称 + 转圈），首帧后移除；入口脚本或引擎初始化失败时显示「加载失败，点击重试」。
+- **字体预加载**：两个随包中文字体在 HTML 解析时就开始下载，不再等 `main.dart.js` 执行之后。
+- **品牌信息**：标题、描述、`theme-color`、Open Graph、180px `apple-touch-icon`、16/32px favicon；PWA 清单改为「汉字笔画」和页面底色。
+- **标签页标题随页面变化**：详情页显示「某字的笔顺 - 汉字笔画」。
+- **标题栏和提示条不再触发运行时字体下载**：主题里的 `appBarTheme.titleTextStyle` 和 `snackBarTheme.contentTextStyle` 原先没带 `fontFamily`，而 AppBar / SnackBar 是把它们直接当默认文字样式用的，不并入主题字体。结果详情页标题的中文落到引擎默认字族，要从 `fonts.gstatic.com` 下载 Noto 回退字体，连不上时标题栏整行空白。两处样式补上随包字体，字号、字重、颜色与原先一致。
+- 词例里的不换行空格（U+00A0，涉及 111 个字）换成普通空格：随包字体没有这个字形，同样会触发回退字体下载。
+- **`tools/package_web.py`**：构建后校验渲染器确实是本站加载（否则报错）、裁掉 dart2js 用不到的 skwasm/wimp/webparagraph 变体和 `*.js.symbols`（约 24MB，部署目录约 90MB → 约 66MB）、打印首屏体积，并可 `--serve` 起本地预览服务器。
+
+### Android（尚未在 Mac 上构建和真机验证）
+- 应用名改为「汉字笔画」。
+- 启动图标换成应用内 logo（圆格「笔」）：五档密度传统图标 + 自适应图标（前景/背景/单色层），`tools/build_app_icons.py` 生成。
+- 启动页改为页面底色 `#F8F2F2`；系统深色模式下不再用黑色启动页；状态栏使用深色图标。Flutter 侧根部 `AnnotatedRegion` 给出同样的样式，首页（没有 AppBar）也生效。
+- 开启预测性返回（`android:enableOnBackInvokedCallback`）。
+- release 签名接线：存在 `android/key.properties` 时用正式签名，否则仍用 debug 签名。步骤见 `docs/Android打包指南.md`。
+
+### 性能（两端）
+- **播放时只重建动画区**：原先播放态每 16ms 变一次，整个详情页跟着 60Hz 重建；现在只有动画画布和控件重建，控件仅在播放状态或速度变化时重建。
+- **笔顺表缩略图不再随播放重绘**：`StrokePlayerState` 补上值相等，缩略图的预览态只建一次。原先每次父级重建，每个缩略图都重绘一遍并各走一层 `saveLayer`。
+- **笔画闭合判定与包围盒移到几何缓存构建期**，不再每帧对每笔调用 `computeMetrics()` / `getBounds()`。
+
+### 变更
+- 语音：按返回值判断中文语音是否可用（Android 上插件不抛异常，原先的 `try/catch` 回退是死代码，缺中文语音时静默失败）；应用退到后台时停止朗读。
+- 无障碍：搜索栏的查询/拍照两个图标按钮、笔顺表缩略图补充读屏标签。
+
+### 文档
+- README 增加「Web 构建与部署」（服务器对 `.wasm` MIME 和缓存头的要求），修正过时的自动播放速度描述（常速 1.0）。
+- `docs/Android打包指南.md` 按 Flutter 3.47.1 更新，增加签名步骤和真机验证清单。
+
+### 测试
+- 新增 23 项：`StrokePlayerState` 值相等、几何缓存预计算结果与原逐帧算法一致、播放时只有主画布重绘（页面级图层和缩略图重绘次数为 0）、TTS 语言返回值判定、搜索栏按钮与笔顺缩略图的读屏标签、AppBar 标题与 SnackBar 文字的默认样式带随包字体、词例中不换行空格的归一化、随包字体覆盖应用能显示的全部非 ASCII 字符（`test/bundled_font_coverage_test.dart`；`tools/build_font_subset.py` 的字符集相应补上笔画分片）。
+- 最后三项做过反向验证：把对应的修复去掉，测试即失败（去掉样式里的 `fontFamily` 后读到的是 null；去掉空格归一化后报出 U+00A0）。
+- 全套 85 项通过（原 62 项），现有金样逐字节不变。
+
+### 已知问题（本轮未处理）
+- 组词拼音有两类旧错误，来自 `tools/build_words_dictionary.py`：`iu` 韵母的声调标在了 `i` 上（989 处音节，如「永久 yǒng jǐu」）；CC-CEDICT 里写成 `u:` 的 ü 没有转换，原样输出（329 处，如「绿 lu:4」）。属于数据问题，没有在这轮改；说明见方案文档的「实施记录」。
+
 ## [待发布 2026-08-26]
 
 ### 性能（详情页首开）

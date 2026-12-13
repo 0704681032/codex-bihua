@@ -72,6 +72,33 @@ flutter build apk --release
 flutter build apk --release --split-per-abi
 ```
 
+## Web 构建与部署
+
+```bash
+export PUB_HOSTED_URL=https://pub.flutter-io.cn            # 国内镜像，按需
+export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
+flutter build web --release
+python3 tools/package_web.py               # 校验渲染器来源、裁剪未用文件、打印体积
+python3 tools/package_web.py --serve 8766  # 本机预览 http://127.0.0.1:8766/
+```
+
+每次 `flutter build web` 之后都要重跑 `package_web.py`（构建会把裁掉的文件还原）。
+部署 `build/web` 整个目录（裁剪后约 66MB，首屏需要的部分约 16MB，均未压缩）。服务器有三点要求：
+
+- **`canvaskit/` 必须一起部署，`.wasm` 要以 `application/wasm` 返回。** 渲染器从本站加载，
+  不依赖 gstatic.com；MIME 类型不对时渲染器加载失败，应用起不来。
+- **不要对资源发送 `Cache-Control: no-store`。** `index.html` 预加载了两个中文字体，
+  引擎启动后还会再请求一次，两次请求靠浏览器缓存去重；`no-store` 会让首次访问多下载约 7.8MB。
+  `max-age` 和 `no-cache` 都只下载一次。
+- **`index.html`、`flutter_bootstrap.js`、`main.dart.js` 发新版本后要立即生效**（`no-cache`），
+  否则浏览器可能拿新页面配旧脚本。
+
+`python -m http.server` 只适合临时看一眼：`.wasm` 的 MIME 类型取自系统映射，不一定正确；
+本地预览请用上面的 `package_web.py --serve`。
+
+`web/flutter_bootstrap.js` 是本应用的加载入口（本站渲染器、加载占位页、加载失败重试），
+**不要删除**：删掉后渲染器会退回从 gstatic.com 加载，`package_web.py` 会因此报错。
+
 ## Android 安装运行（首次配置）
 
 如果执行 `flutter doctor -v` 出现 `Unable to locate Android SDK`，请按下面配置：
@@ -105,7 +132,7 @@ flutter run -d android
 ## 关键行为
 
 - 详情页默认状态：整字黑色。
-- 打开详情页后自动进入播放，速度为慢速（`speed=0.6`）。
+- 打开详情页后自动进入播放，速度为常速（`speed=1.0`）。
 - 当前笔为红色，已播放笔画为黑色，未播放笔画为浅灰。
 
 ## 数据说明

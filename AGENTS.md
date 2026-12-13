@@ -55,6 +55,23 @@ export FLUTTER_STORAGE_BASE_URL=https://storage.flutter-io.cn
   4. `flutter test -d chrome` 对 integration_test **直接不支持**（"Web devices are not supported for integration tests yet"）；
   5. 即便 1~3 全部就位，本机（用户 Chrome 常驻 + 系统代理 127.0.0.1:7897）drive 仍挂在 resident runner 拉起浏览器一步，原因未明——**Windows 侧 E2E 用「release 构建 + 静态服务器 + 真浏览器人工核验」替代**，drive 断言以 Mac 侧为准。
 
+## Windows 侧补充（2026-12-13，Android/Web 优化轮）
+
+方案与依据见 `docs/Android与Web全面优化方案-2026-12-12.md`。
+
+- **Web release 构建后必须跑 `py tools/package_web.py`**：校验渲染器确实是本站加载、裁掉 dart2js 用不到的 skwasm/wimp/webparagraph 变体与 `*.js.symbols`（约 24MB）、打印首屏体积。每次 `flutter build web` 都会把裁掉的文件还原。本地预览用 `py tools/package_web.py --serve 8766`，不要裸用 `python -m http.server`（`.wasm` 的 MIME 取自系统映射，不保证正确）。
+- **两处「看起来多余、删了就出问题」的文件**：
+  - `web/flutter_bootstrap.js`：自定义加载入口。没有它，渲染器会从 `www.gstatic.com` 加载（墙内白屏），也没有加载占位页和失败重试。
+  - `assets/fonts/RobotoShim.ttf` + `pubspec.yaml` 里的 `Roboto` 字族：Web 引擎启动时会自己去 gstatic 下载 Roboto，并**等它下完**才初始化；字体清单里已有 `Roboto` 字族时才跳过。生成：`py tools/build_font_shim.py`。
+- **图标统一由 `py tools/build_app_icons.py` 生成**（Android 传统图标/自适应图标/单色层 + Web 图标/favicon），不要手改产物；改样式改脚本。依赖 Pillow。
+- **不要给 Web 加 `viewport-fit=cover`**：这个 Flutter Web 引擎不读取刘海屏安全区（`viewPadding` 只有键盘一项），加上后页面会铺到刘海下面而 `SafeArea` 让不开。
+- **含 `Ink` 的控件每次重建都会让所在的 `Material` 整块重画**：高频变化的 `ref.watch` 用 `select` 只取需要的字段，别把 `Ink`/按钮放进每帧重建的范围（`test/detail_page_test.dart` 的「playback repaints only the main canvas」守着这一点）。
+- **主题里单独给组件设的 `TextStyle` 必须自带 `fontFamily`（`appFontFamily`）**：`appBarTheme.titleTextStyle`、`snackBarTheme.contentTextStyle` 是被 AppBar / SnackBar 直接当默认文字样式用的，不并入主题的 `fontFamily`。少了它，文字落到引擎默认字族，Web 上中文靠运行时从 `fonts.gstatic.com` 下载回退字体，连不上时整行不显示（详情页标题曾是空白）。`test/app_theme_test.dart` 守着这两处。
+- **`test/bundled_font_coverage_test.dart` 守「应用能显示的非 ASCII 字符都在随包字体里」**：读 `lib` 的字符串（去掉注释）、索引/部首/参考分片原文、笔画分片经 `CharacterEntry.fromJson` 之后的字段。失败时按报出的字符重跑 `py tools/build_font_subset.py`；该脚本的字符集必须覆盖这个测试读的所有来源，否则重跑也修不好。
+- **本机内嵌浏览器的出帧和截图都不可靠**：窗口不在前台时 `requestAnimationFrame` 被节流，Flutter 界面不更新；在出帧时也可能滞后几秒，截图拿到的还是上一页。核验时等页面里的状态真的变了（而不是等固定毫秒数）再下结论，不要据此判断页面有问题。整页和裁剪截图会拼错位；坐标点击（`cua.click`）后的第一张截图会放大成左上角局部，要触发点击可以在页面里派发 pointer 事件。自动化工具偶尔会把地址改回上一个 hash，也不是应用的问题。
+- **排查「哪段文字在联网取字体」**：本机有代理，回退字体下载得下来，问题被掩盖。在页面里把 `window.fetch` 和 `XMLHttpRequest` 对 `gstatic|googleapis` 的请求一律拒绝来模拟断网，再包一层 `flutterCanvasKit.Paragraph.prototype.unresolvedCodepoints`（段落文字从 `ParagraphBuilder.MakeFromFontCollection` / `MakeFromFontProvider` 返回的 builder 上包 `addText` / `build` 拿到）。先装监测再触发页面；排一个字体里没有的字符做对照，确认监测报得出来。
+- Android 端本轮改动（图标、启动页、清单、签名接线）**还没在 Mac 上构建和真机验证**，清单在 `docs/Android打包指南.md`。
+
 ## 明日待办（2026-08-24 已完成 ✅）
 
 - [x] 端到端测试补齐并全绿：integration_test/e2e_test.dart 8 个用例（深链冷启动/首页渲染/搜索全量数据/播放状态机/速度切换/TTS/词卡/浏览器返回前进联动），`flutter drive -d chrome --headless` 全过

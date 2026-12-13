@@ -134,3 +134,52 @@ adb install -r build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 - **dart2wasm**：被 `flutter_tts` 的 Web 互操作代码阻塞（见 `tools/cache/build_web.log`）。
 - **Web 离线缓存**：已决定不加。
 - **首页「显示全部」惰性化、JSON 解码移出主线程、宽屏双栏布局**：要改交互或需要真机基线，按「先量化再优化」另开一轮。
+
+## 实施记录（2026-12-13）
+
+A~D 已在分支 `optimize/android-web` 的工作区落地（未提交）。下面是实施中与方案的出入、方案里没有的发现，以及验证到了哪一步。
+
+### 与方案的出入
+
+| 项 | 方案 | 实际 | 原因 |
+| --- | --- | --- | --- |
+| A3 几何预计算 | 增加 `closedFlags`、`rawBounds`、`maxSide`、`lineStrokeWidth` | 只加前两个 | 后两个是包围盒上的两次算术运算，不在每帧的昂贵路径上 |
+| B3 viewport | 缺 `viewport-fit=cover` 才补 | 不补 | 加上并实测后撤回：这个版本的 Flutter Web 引擎不读刘海屏安全区（`viewPadding` 只有键盘一项），页面会铺到刘海下面而 `SafeArea` 让不开 |
+| B4 字体预加载 | 出现重复下载就撤掉 | 保留 | 本机预览服务器发 `Cache-Control: no-store` 时确实下两次；换成 `max-age` / `no-cache` 后各只传输一次（服务端按字节记录确认）。部署要求已写进 README |
+| B2 加载失败态 | — | 多加了两处 | 加载器在入口脚本加载失败时不会 reject：补了捕获阶段的 `error` 监听，以及 `onEntrypointLoaded` 里的 `try/catch`，失败时才出得来「加载失败，点击重试」 |
+
+### 方案里没有的发现
+
+1. **启动时会联网取 Roboto**。Web 引擎初始化时自己从 gstatic 下载 Roboto，并等它下完才继续；字体清单里已有名为 `Roboto` 的字族时才跳过。处理：`pubspec.yaml` 声明 `Roboto` 字族，指向 `assets/fonts/RobotoShim.ttf`（20KB，`tools/build_font_shim.py` 生成）。
+2. **详情页标题栏在字体 CDN 不通时整行空白**。主题里的 `appBarTheme.titleTextStyle`、`snackBarTheme.contentTextStyle` 没带 `fontFamily`，而 AppBar / SnackBar 是把它们直接当默认文字样式用的，不并入主题字体。标题的中文因此落到引擎默认字族，首次打开详情页时要从 `fonts.gstatic.com` 下载 5 个 Noto 回退字体分片；本机有代理所以平时看不出来，把 CDN 屏蔽后标题就没了。处理：两处样式带上随包字体（`test/app_theme_test.dart`）。
+3. **词例里有不换行空格**。111 个字的英文词例含 U+00A0，随包字体没有这个字形，同样会触发回退下载。处理：`CharacterEntry.fromJson` 里换成普通空格（`test/character_entry_test.dart`）。
+4. **控件每帧重建会让整页重画**。做 A2 时发现播放控件的 `Ink` 每次重建都会让所在的 `Material` 整块重画，所以控件改为只在播放状态或速度变化时重建；`test/detail_page_test.dart` 的「playback repaints only the main canvas」断言页面级重绘次数为 0。
+5. **加了一道字体覆盖守卫**。`test/bundled_font_coverage_test.dart` 检查应用能显示的非 ASCII 字符都在两个随包字体的 `cmap` 里。`tools/build_font_subset.py` 的字符集相应补上笔画分片，保证「重跑脚本能修好测试报出的缺字」。
+
+### 验证范围
+
+Windows 本机做到的：
+
+- `flutter analyze` 无告警；`flutter test` 85 项全过（原 62 项，新增 23 项）。金样没有被重新生成，测试通过即与提交里的金样逐字节一致。
+- 从零 `flutter build web --release` + `py tools/package_web.py`：渲染器来自本站；裁掉 23.81MB，部署目录 90.34MB → 66.53MB；首屏 16.18MB（未压缩）。
+- 真实浏览器（应用内嵌 Chromium，release 构建）：在页面里把发往 `gstatic|googleapis` 的请求全部拒绝来模拟断网，同时包一层 CanvasKit 的 `Paragraph.unresolvedCodepoints` 统计缺字。走完首页和 丈/喜/丽/欧/㐆/永 六个详情页（丽、㐆、永 滚到了底部的词例、释义和组词）以及提示条：共 884 次段落缺字检查，缺字 0，被拦下的请求 0。对照组：故意排一个扩展 B 区的字符，监测能报出 U+20000。标题栏、提示条、「永」的释义和组词均截图确认正常显示。
+- 其余与上一版构建一致：无 gstatic 请求、字体各传输一次、占位页与失败重试、深链、站内搜索、前进后退、标题随页面变化、播放。
+- Android：XML 可解析、Kotlin DSL 引用的资源齐全、图标各密度尺寸正确（静态核对）。
+
+没有验证的：
+
+- Android 的运行时表现（启动页、状态栏、预测性返回、图标、TTS）：本机没有 Android SDK，等 Mac 构建和真机，清单见上文。
+- `flutter drive` 的 E2E 和 CanvasKit 像素探针：Windows 跑不了，以 Mac 为准。
+- 真实的弱网 / 无代理环境：只用「屏蔽 CDN」模拟过。
+
+### 核验时顺带发现的旧问题（本轮未处理）
+
+- **组词拼音的声调位置有两类错误**，来自 `tools/build_words_dictionary.py` 的 `tone_syllable`，三端都受影响：
+  - `iu` 韵母的声调标在了 `i` 上（应为最后一个元音 `u`）：989 处，如「永久 yǒng jǐu」「丘 qīu」。
+  - ü 写成 `u:` 的音节没有被转换，原样输出：329 处，如「绿 lu:4」「女 nu:3」。
+  
+  这是数据问题，按约定不在本轮范围内。修的话需要改脚本并重新生成 `words.json` 和参考分片；本机没有 CC-CEDICT 缓存，重新生成要联网下载。
+
+### 自动化核验的注意事项
+
+应用内嵌浏览器窗口不在前台时出帧会滞后，截图可能仍是上一帧；导航后要等页面状态真的变了再判断。坐标点击（`cua.click`）之后的第一张截图会放大成左上角局部，是工具的问题；需要触发点击时可以在页面里派发 pointer 事件。工具偶尔会把标签页地址改回上一个 hash，同样不是应用的问题（不操作时应用 16 秒内不会自己跳转）。
