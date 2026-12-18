@@ -172,6 +172,27 @@ Windows 本机做到的：
 - `flutter drive` 的 E2E 和 CanvasKit 像素探针：Windows 跑不了，以 Mac 为准。
 - 真实的弱网 / 无代理环境：只用「屏蔽 CDN」模拟过。
 
+### Mac 侧验证（2026-12-14）
+
+环境：Mac 的 Flutter 是 3.41.1，不是 Windows 的 3.47.1，所以下面的结论是「3.41.1 上也通过」，不代表两边产物一致。Chrome 158，chromedriver 用了同版本的 158.0.8127.109（brew 装的还是 152）。
+
+通过的：
+
+- `flutter pub get` + `flutter analyze`（零告警）+ `flutter test` 85 项全过，金样没有重新生成。
+- `flutter build web --release` + `python3 tools/package_web.py`：渲染器来自本站；裁掉 18.94MB；首屏 16.39MB；部署体积 66.63MB。
+- `flutter drive` E2E 9 项（E2E-1 ~ E2E-9）全过，约 50 秒，进程正常退出；`canvas_probe_test.dart`（阳，幽灵墨图层）通过。
+- release 包在无头 Chrome 里冒烟：首页、站内 hash 跳到 `#/detail/永`、返回、冷启动直达 `#/detail/丽` 都正常。资源请求全部发往本站，没有 gstatic；占位页在首帧后移除；两个 Noto 字体各完整传输一次（引擎取用时只剩约 300 字节的重验证请求）；控制台无报错；截图里中文无豆腐块。
+- `flutter build apk --release --split-per-abi` 成功：arm64 38.7MB / armeabi-v7a 36.2MB / x86_64 40.1MB。
+- APK 内容核对：应用名「汉字笔画」、`page_bg`、`enableOnBackInvokedCallback=true`、五档密度图标加自适应图标、启动主题的父主题是 `Theme.Light.NoTitleBar`（日夜同值，包里只有一个配置）、签名是本机 debug 密钥（v2，有效期到 2056 年，与 8 月的包同一把，可以直接覆盖安装）。
+
+仍未验证的：
+
+- 真机清单的 7 项（图标、启动页、状态栏、预测性返回、后台停止朗读、无中文语音时的提示、主题图标）：当时没有连接设备。
+
+打包时踩到的：
+
+- 前两次打包失败都是网络问题，没有改任何配置：第一次三个仓库的 TLS 握手全部被中断；第二次 Maven Central 对所有请求回 403，直连和走代理都一样。半小时内自行恢复，第三次 29 秒通过。再遇到这两种报错，先确认连通性再重试。
+
 ### 核验时顺带发现的旧问题（本轮未处理）
 
 - **组词拼音的声调位置有两类错误**，来自 `tools/build_words_dictionary.py` 的 `tone_syllable`，三端都受影响：

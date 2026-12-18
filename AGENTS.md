@@ -35,6 +35,8 @@
 | Windows（家用） | `E:\flutter\bin` | 不在 PATH 中，需用完整路径调用，如 `/e/flutter/bin/flutter.bat` |
 | Mac（公司） | `/opt/homebrew/share/flutter/bin/flutter` | Homebrew 安装，`flutter` 已在 PATH，可直接调用 |
 
+⚠️ 两台机器的 SDK 版本不一致（2026-12-14 实测）：Windows 是 Flutter 3.47.1（见 `docs/Android打包指南.md`），Mac 是 3.41.1。提交里的 `pubspec.lock` 是 3.47.1 解析出来的，在 Mac 上 `flutter pub get` 会把它改写（SDK 钉死的 `meta` / `test_api` / `matcher` / `vector_math` 等被降级，共 36 项），同时改写 `.flutter-plugins-dependencies`（里面是 Windows 的绝对路径）。这两个文件的本地改动不要从 Mac 提交。降级状态下 analyze、test、E2E、Web release 构建、Android 打包都通过（2026-12-14）。根治是把 Mac 升到 3.47.1。
+
 ## 国内镜像（Windows 下跑任何 flutter 命令前先设置）
 
 ```bash
@@ -65,7 +67,7 @@ py tools/package_web.py --serve 8766
 
 ### Mac 端到端测试 / Android 打包备注（2026-08-24 踩坑记录）
 
-- **Web E2E 需要 chromedriver 且大版本必须与 Chrome 一致**（2026-08-26 更新：Chrome 已升 152，brew 的 chromedriver 152 匹配，直接用 `/opt/homebrew/bin/chromedriver` 即可）。运行前先起服务：`chromedriver --port=4444 &`，再：
+- **Web E2E 需要 chromedriver 且大版本必须与 Chrome 一致**（2026-12-14 更新：Chrome 已升 158，brew 的 chromedriver 仍是 152，大版本不匹配。匹配的 158.0.8127.109 在 `tools/cache/cdt/chromedriver-158.0.8127.109-mac-arm64/chromedriver-mac-arm64/chromedriver`（`tools/cache/` 不入库；丢了从官方 Chrome for Testing 桶重下，npmmirror 上没找到这个版本），起服务用它的完整路径；或者 `brew upgrade --cask chromedriver` 后换回 `/opt/homebrew/bin/chromedriver`。Chrome 升级后先对一下 `chromedriver --version`）。运行前先起服务：`chromedriver --port=4444 &`，再：
   `flutter drive -d chrome --headless --driver=test_driver/integration_test.dart --target=integration_test/e2e_test.dart`
   并设置 `NO_PROXY=127.0.0.1,localhost`（本机代理 127.0.0.1:7897 会劫持 localhost 导致 502）。
   ⚠️ 踩坑（2026-08-26）：若 4444 端口残留旧版本 chromedriver（`curl 127.0.0.1:4444/status` 看版本），`flutter drive` 会无限挂起（headless Chrome 停在 `data:,` 空白页、frontend_server 0 CPU）——先 `pkill -f "chromedriver --port=4444"` 再起新版。全套 8 用例正常约 1~2 分钟跑完。

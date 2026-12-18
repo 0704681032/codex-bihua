@@ -1,9 +1,10 @@
 # Android 打包指南
 
 > 适用环境：Mac（公司机，Homebrew Flutter）。Windows 机器无 Android SDK，打不了包。
-> 最后更新：2026-12-13，对应 Flutter 3.47.1 stable。上一次实际构建验证是 2026-08-24（Flutter 3.41.1）；
-> 2026-12-13 的改动（图标、启动页、清单、签名接线）是在 Windows 上做的，只做过文件层面的静态核对，
-> **尚未在 Mac 上构建和真机验证**——下次打包时请过一遍文末的「真机验证清单」。
+> 最后更新：2026-12-14。Windows 侧对应 Flutter 3.47.1 stable；Mac 侧是 3.41.1（两台机器版本不一致，见 `AGENTS.md`）。
+> 2026-12-13 的改动（图标、启动页、清单、签名接线）在 Windows 上只做过静态核对；2026-12-14 已在 Mac 上
+> **构建通过并核对了 APK 内容**（记录见 `docs/Android与Web全面优化方案-2026-12-12.md` 的「Mac 侧验证」），
+> **真机验证清单仍未做**——下次装机时请过一遍文末的清单。
 
 ## 前置条件
 
@@ -24,6 +25,10 @@ export GRADLE_OPTS="-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7897 -Dhttps.pro
 
 端口号是本机 Clash 代理端口，换网络环境时先确认代理在跑。
 
+2026-12-14 还遇到两种时段性故障，与代理配置无关，等恢复后重试即可：所有仓库报
+`Remote host terminated the handshake`；Maven Central 一律回 403，直连和走代理都一样
+（持续约半小时）。连续失败时先用 curl 逐个探一下三个仓库，再决定是等还是改配置。
+
 ## 打包命令
 
 ```bash
@@ -38,13 +43,13 @@ flutter build apk --release --split-per-abi
 
 ```
 build/app/outputs/flutter-apk/
-├── app-release.apk            # 通用包 (~64.8MB)
-├── app-arm64-v8a-release.apk      # 现代 Android 手机 (~32.9MB) ← 主力
-├── app-armeabi-v7a-release.apk    # 老设备 (~30.4MB)
-└── app-x86_64-release.apk         # 模拟器 (~34.3MB)
+├── app-release.apk            # 通用包（8 月 24 日数值 ~64.8MB，此后没有重打）
+├── app-arm64-v8a-release.apk      # 现代 Android 手机 (~38.7MB) ← 主力
+├── app-armeabi-v7a-release.apk    # 老设备 (~36.2MB)
+└── app-x86_64-release.apk         # 模拟器 (~40.1MB)
 ```
 
-体积是 2026-08-24 的数值；本次只换了几 KB 的图标和配置，不会有可见变化。
+分包包的体积是 2026-12-14 的数值，比 8 月 24 日各大了约 5.7MB：其中 4.98MB 是随包字体（8 月 27 日为解决豆腐块加入，晚于旧的体积数据），0.33MB 是 `libapp.so` 代码增长，0.16MB 是图标等资源（图标各密度合计约 0.17MB），其余是字库数据。
 
 ## 完整一键流程（复制即用）
 
@@ -131,7 +136,8 @@ EOF
 
 ## 待办
 
-- [ ] 在 Mac 上跑通本轮改动的构建和上面的真机验证清单，把结果回填到 `docs/Android与Web全面优化方案-2026-12-12.md`。
+- [x] 在 Mac 上跑通本轮改动的构建（2026-12-14，结果已回填到 `docs/Android与Web全面优化方案-2026-12-12.md` 的「Mac 侧验证」）。
+- [ ] 过一遍上面的真机验证清单，并把结果回填到同一处。
 - [ ] 生成正式 keystore 并配置 `android/key.properties`（所有者本人）。
 - [ ] 把包名从 `com.example.bihua` 换成正式包名（需要先定下来）。
 - [ ] Gradle 8.14 / AGP 8.11.1 / Kotlin 2.2.20 正好是 Flutter 3.47.1 的最低支持版本，模板已是 9.3.1 / 9.1.0 / 2.4.0；升级单独做一次，不要和功能改动混在一起。
