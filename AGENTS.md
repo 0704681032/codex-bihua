@@ -111,7 +111,7 @@ py tools/package_web.py --serve 8766
 - **`test/bundled_font_coverage_test.dart` 守「应用能显示的非 ASCII 字符都在随包字体里」**：读 `lib` 的字符串（去掉注释）、索引/部首/参考分片原文、笔画分片经 `CharacterEntry.fromJson` 之后的字段。失败时按报出的字符重跑 `py tools/build_font_subset.py`；该脚本的字符集必须覆盖这个测试读的所有来源，否则重跑也修不好。
 - **本机内嵌浏览器的出帧和截图都不可靠**：窗口不在前台时 `requestAnimationFrame` 被节流，Flutter 界面不更新；在出帧时也可能滞后几秒，截图拿到的还是上一页。核验时等页面里的状态真的变了（而不是等固定毫秒数）再下结论，不要据此判断页面有问题。整页和裁剪截图会拼错位；坐标点击（`cua.click`）后的第一张截图会放大成左上角局部，要触发点击可以在页面里派发 pointer 事件。自动化工具偶尔会把地址改回上一个 hash，也不是应用的问题。
 - **排查「哪段文字在联网取字体」**：本机有代理，回退字体下载得下来，问题被掩盖。在页面里把 `window.fetch` 和 `XMLHttpRequest` 对 `gstatic|googleapis` 的请求一律拒绝来模拟断网，再包一层 `flutterCanvasKit.Paragraph.prototype.unresolvedCodepoints`（段落文字从 `ParagraphBuilder.MakeFromFontCollection` / `MakeFromFontProvider` 返回的 builder 上包 `addText` / `build` 拿到）。先装监测再触发页面；排一个字体里没有的字符做对照，确认监测报得出来。
-- Android 端本轮改动（图标、启动页、清单、签名接线）**还没在 Mac 上构建和真机验证**，清单在 `docs/Android打包指南.md`。
+- Android 端本轮改动（图标、启动页、清单、签名接线）**已在 Mac 上构建通过并核对了 APK 内容（2026-12-14）；真机验证清单的 7 项还没做**，清单在 `docs/Android打包指南.md`。
 - **已知的旧问题，尚未修**：组词拼音有两类错误，来自 `tools/build_words_dictionary.py` 的 `tone_syllable`——`iu` 韵母的声调标在了 `i` 上（989 处音节，如「永久 yǒng jǐu」），CC-CEDICT 里写成 `u:` 的 ü 没有转换、原样输出（329 处，如「绿 lu:4」）。修的时候要改脚本并重新生成 `words.json` 和参考分片，按 `docs/字库更新指南.md` 的流程走；本机没有 CC-CEDICT 缓存，需要联网下载。详见方案文档的「实施记录」。
 
 ## 已完成（2026-08-24）
