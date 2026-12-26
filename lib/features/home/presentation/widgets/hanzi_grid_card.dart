@@ -33,7 +33,7 @@ class HanziGridCard extends StatelessWidget {
             ),
             child: Stack(
               children: <Widget>[
-                Positioned.fill(
+                const Positioned.fill(
                   child: CustomPaint(
                     painter: _GuideGridPainter(),
                   ),
@@ -54,6 +54,8 @@ class HanziGridCard extends StatelessWidget {
           const SizedBox(height: 4),
           Text(
             '${entry.pinyin} · ${entry.strokeCount}画',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: AppPalette.primaryBrownDark,
               fontSize: 10,
@@ -66,6 +68,8 @@ class HanziGridCard extends StatelessWidget {
 }
 
 class _GuideGridPainter extends CustomPainter {
+  const _GuideGridPainter();
+
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()

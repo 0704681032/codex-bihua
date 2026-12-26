@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import '../../../core/application/perf_log.dart';
+import '../application/pinyin_utils.dart';
 import '../domain/character_entry.dart';
 import '../domain/dictionary_repository.dart';
 import '../domain/filter_criteria.dart';
@@ -183,7 +184,7 @@ class AssetDictionaryRepository implements DictionaryRepository {
   @override
   Future<List<String>> getAvailablePinyins() async {
     await _ensureLoaded();
-    return _byPinyin.keys.toList(growable: false)..sort();
+    return _byPinyin.keys.toList(growable: false)..sort(comparePinyin);
   }
 
   @override
@@ -451,8 +452,14 @@ class AssetDictionaryRepository implements DictionaryRepository {
     }
 
     // 部首选项只来自索引中实际出现的数据，避免出现选中后永远查不到
-    // 字的死选项（如简体数据里的繁体「戶」）。
-    _knownRadicals = _byRadical.keys.toList(growable: false)..sort();
+    // 字的死选项（如简体数据里的繁体「戶」）；按部首本身笔画数升序排列。
+    _knownRadicals = _byRadical.keys.toList(growable: false)
+      ..sort((a, b) {
+        final sa = _metaByChar[a]?.strokeCount ?? 999;
+        final sb = _metaByChar[b]?.strokeCount ?? 999;
+        final diff = sa.compareTo(sb);
+        return diff != 0 ? diff : a.compareTo(b);
+      });
   }
 
   List<CharacterEntry> _resolveEntries(Set<String> chars) {

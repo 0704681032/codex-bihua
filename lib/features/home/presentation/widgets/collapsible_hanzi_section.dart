@@ -9,20 +9,21 @@ class CollapsibleHanziSection extends StatelessWidget {
     required this.expanded,
     required this.onToggle,
     required this.child,
+    this.trailingAction,
   });
 
   final String title;
   final bool expanded;
   final VoidCallback onToggle;
   final Widget child;
+  final Widget? trailingAction;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: const Color(0xFFEEDADA),
-        borderRadius: BorderRadius.circular(20),
-      ),
+    return Material(
+      color: const Color(0xFFEEDADA),
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: <Widget>[
           InkWell(
@@ -34,15 +35,17 @@ class CollapsibleHanziSection extends StatelessWidget {
                 children: <Widget>[
                   const Icon(Icons.circle, color: AppPalette.primaryBrown, size: 12),
                   const SizedBox(width: 12),
-                  Text(
-                    title,
-                    style: const TextStyle(
-                      fontSize: 42 / 2,
-                      fontWeight: FontWeight.w700,
-                      color: AppPalette.textMain,
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 42 / 2,
+                        fontWeight: FontWeight.w700,
+                        color: AppPalette.textMain,
+                      ),
                     ),
                   ),
-                  const Spacer(),
+                  if (trailingAction != null) trailingAction!,
                   Icon(
                     expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
                     color: AppPalette.textMain,

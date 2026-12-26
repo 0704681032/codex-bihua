@@ -152,4 +152,88 @@ void main() {
         reason: '展开全部后按钮应消失');
     expect(find.text('筛选结果（共 100 字）'), findsOneWidget);
   });
+
+  testWidgets('empty combined filter shows empty state and clear button',
+      (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+        ],
+        child: const MaterialApp(
+          initialRoute: AppRouter.home,
+          onGenerateRoute: AppRouter.onGenerateRoute,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 先选拼音 bi3（只有「笔」，10画），再选 4画 → 交集为空。
+    await tester.tap(find.text('拼音'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('bi3').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('笔画'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('4画'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('筛选结果（共 0 字）'), findsOneWidget);
+    expect(find.text('没有同时满足当前条件的汉字'), findsOneWidget);
+
+    await tester.tap(find.text('清除全部筛选'));
+    await tester.pumpAndSettle();
+    expect(find.text('筛选结果（共 0 字）'), findsNothing);
+  });
+
+  testWidgets('search bar accepts pinyin queries', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+          ...detailReferenceOverrides(<String>['火']),
+        ],
+        child: const MaterialApp(
+          initialRoute: AppRouter.home,
+          onGenerateRoute: AppRouter.onGenerateRoute,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, 'huo');
+    await tester.tap(find.byIcon(Icons.search_rounded).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('火的笔顺详情'), findsOneWidget);
+  });
+
+  testWidgets('pinyin filter sheet supports search input', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+        ],
+        child: const MaterialApp(
+          initialRoute: AppRouter.home,
+          onGenerateRoute: AppRouter.onGenerateRoute,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('拼音'));
+    await tester.pumpAndSettle();
+
+    final sheetField = find.byType(TextField).last;
+    await tester.enterText(sheetField, 'shun');
+    await tester.pumpAndSettle();
+
+    expect(find.text('shun4'), findsOneWidget);
+    expect(find.text('bi3'), findsNothing);
+  });
 }

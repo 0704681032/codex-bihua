@@ -8,9 +8,11 @@ import '../../../core/widgets/hanzi_search_bar.dart';
 import '../../../core/widgets/main_bottom_nav.dart';
 import '../../dictionary/application/dictionary_providers.dart';
 import '../../dictionary/application/hanzi_input_sanitizer.dart';
+import '../../dictionary/application/pinyin_utils.dart';
+import '../../dictionary/application/recent_chars_provider.dart';
 import '../../dictionary/domain/character_entry.dart';
-import '../../dictionary/domain/filter_criteria.dart';
 import '../../dictionary/domain/dictionary_repository.dart';
+import '../../dictionary/domain/filter_criteria.dart';
 import 'widgets/collapsible_hanzi_section.dart';
 import 'widgets/filter_action_button.dart';
 import 'widgets/hanzi_grid_card.dart';
@@ -31,6 +33,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   List<CharacterEntry> _filterResults = <CharacterEntry>[];
   bool _searchPanelExpanded = true;
   bool _filterPanelExpanded = true;
+  bool _recentExpanded = true;
   bool _examplesExpanded = true;
   bool _confusablesExpanded = true;
 
@@ -43,11 +46,6 @@ class _HomePageState extends ConsumerState<HomePage> {
   bool _detailPushInFlight = false;
 
   @override
-  void initState() {
-    super.initState();
-  }
-
-  @override
   void dispose() {
     _searchController.dispose();
     super.dispose();
@@ -56,10 +54,15 @@ class _HomePageState extends ConsumerState<HomePage> {
   DictionaryRepository get _repo => ref.read(dictionaryRepositoryProvider);
 
   Future<void> _performSearch() async {
+    final rawText = _searchController.text;
     // 多取 1 个汉字用于检测超限，实际查询仍以 20 个为上限（与详情页一致）。
-    final rawChars =
-        HanziInputSanitizer.sanitize(_searchController.text, maxLength: 21);
+    final rawChars = HanziInputSanitizer.sanitize(rawText, maxLength: 21);
+
     if (rawChars.isEmpty) {
+      if (looksLikePinyinQuery(rawText)) {
+        await _searchByPinyin(rawText);
+        return;
+      }
       _showSnack('请输入 1~20 个汉字');
       return;
     }
@@ -89,10 +92,57 @@ class _HomePageState extends ConsumerState<HomePage> {
     }
   }
 
+  Future<void> _searchByPinyin(String query) async {
+    final token = ++_searchToken;
+    final options = await _repo.getAvailablePinyins();
+    if (!mounted || token != _searchToken) {
+      return;
+    }
+
+    final matchedPinyins = options
+        .where((opt) => matchesExactPinyinSyllable(opt, query))
+        .toList(growable: false);
+    if (matchedPinyins.isEmpty) {
+      setState(() => _searchResults = <CharacterEntry>[]);
+      _showSnack('未找到匹配汉字');
+      return;
+    }
+
+    final byChar = <String, CharacterEntry>{};
+    for (final py in matchedPinyins) {
+      final entries = await _repo.filter(FilterCriteria(pinyin: py));
+      if (!mounted || token != _searchToken) {
+        return;
+      }
+      for (final entry in entries) {
+        byChar.putIfAbsent(entry.char, () => entry);
+      }
+    }
+
+    final result = byChar.values.toList(growable: false)
+      ..sort((a, b) {
+        final strokeDiff = a.strokeCount.compareTo(b.strokeCount);
+        return strokeDiff != 0 ? strokeDiff : a.char.compareTo(b.char);
+      });
+
+    setState(() {
+      _searchResults = result;
+    });
+
+    if (result.isEmpty) {
+      _showSnack('未找到匹配汉字');
+      return;
+    }
+    if (result.length == 1) {
+      _openDetail(result.first.char);
+    }
+  }
+
   Future<void> _applyFilter() async {
     final token = ++_filterToken;
     if (_criteria.isEmpty) {
       setState(() {
+        _filterResultsAll = <CharacterEntry>[];
         _filterResults = <CharacterEntry>[];
       });
       return;
@@ -109,13 +159,19 @@ class _HomePageState extends ConsumerState<HomePage> {
     });
   }
 
+  void _clearAllFilters() {
+    setState(() {
+      _criteria = const FilterCriteria();
+    });
+    _applyFilter();
+  }
+
   Future<void> _pickPinyin() async {
     final options = await _repo.getAvailablePinyins();
     if (!mounted) {
       return;
     }
-    final selected = await _showStringOptionSheet(
-      title: '按拼音筛选',
+    final selected = await _showPinyinOptionSheet(
       options: options,
       selectedValue: _criteria.pinyin,
     );
@@ -133,12 +189,16 @@ class _HomePageState extends ConsumerState<HomePage> {
 
   Future<void> _pickRadical() async {
     final options = await _repo.getAvailableRadicals();
+    final entries = await _repo.searchByChars(options);
     if (!mounted) {
       return;
     }
-    final selected = await _showStringOptionSheet(
-      title: '按部首筛选',
+    final strokeByRadical = <String, int>{
+      for (final entry in entries) entry.char: entry.strokeCount,
+    };
+    final selected = await _showRadicalOptionSheet(
       options: options,
+      strokeByRadical: strokeByRadical,
       selectedValue: _criteria.radical,
     );
     if (!mounted || selected == null) {
@@ -223,55 +283,272 @@ class _HomePageState extends ConsumerState<HomePage> {
     await _applyFilter();
   }
 
-  Future<String?> _showStringOptionSheet({
-    required String title,
+  Future<String?> _showPinyinOptionSheet({
     required List<String> options,
     required String? selectedValue,
   }) {
+    final initials = options
+        .map((opt) {
+          final base = stripTones(opt);
+          return base.isEmpty ? '' : base[0].toUpperCase();
+        })
+        .where((ch) => ch.isNotEmpty)
+        .toSet()
+        .toList(growable: false)
+      ..sort();
+
     return showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       showDragHandle: true,
       backgroundColor: const Color(0xFFF7EEEE),
       builder: (ctx) {
-        return SizedBox(
-          height: 520,
-          child: Column(
-            children: <Widget>[
-              const SizedBox(height: 4),
-              Text(
-                title,
-                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 6),
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(''),
-                child: const Text('清除筛选'),
-              ),
-              Expanded(
-                child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: options.length,
-                  itemBuilder: (context, index) {
-                    final item = options[index];
-                    final active = item == selectedValue;
-                    return ListTile(
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+        var query = '';
+        var selectedInitial = '';
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final filtered = options.where((opt) {
+              if (selectedInitial.isNotEmpty) {
+                final base = stripTones(opt);
+                if (base.isEmpty ||
+                    base[0].toUpperCase() != selectedInitial) {
+                  return false;
+                }
+              }
+              return matchesPinyinQuery(opt, query);
+            }).toList(growable: false);
+
+            return SizedBox(
+              height: 540,
+              child: Column(
+                children: <Widget>[
+                  const SizedBox(height: 4),
+                  const Text(
+                    '按拼音筛选',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(''),
+                    child: const Text('清除筛选'),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: TextField(
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white,
+                        prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                        hintText: '输入拼音筛选，如 zhong、lv',
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: Color(0xFFD6BEBE)),
+                        ),
                       ),
-                      tileColor:
-                          active ? const Color(0xFFEBCFCF) : Colors.transparent,
-                      title: Text(item),
-                      trailing: active
-                          ? const Icon(Icons.check_rounded,
-                              color: AppPalette.primaryBrown)
-                          : null,
-                      onTap: () => Navigator.of(ctx).pop(item),
-                    );
-                  },
-                ),
+                      onChanged: (value) =>
+                          setSheetState(() => query = value),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 36,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      children: <Widget>[
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: const Text('全部'),
+                            selected: selectedInitial.isEmpty,
+                            onSelected: (_) =>
+                                setSheetState(() => selectedInitial = ''),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                        for (final letter in initials)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(letter),
+                              selected: selectedInitial == letter,
+                              onSelected: (_) => setSheetState(
+                                () => selectedInitial =
+                                    selectedInitial == letter ? '' : letter,
+                              ),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? const Center(
+                            child: Text(
+                              '未找到匹配拼音',
+                              style: TextStyle(color: Color(0xFF7B6565)),
+                            ),
+                          )
+                        : GridView.builder(
+                            padding:
+                                const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                            gridDelegate:
+                                const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 4,
+                              childAspectRatio: 2.1,
+                              mainAxisSpacing: 8,
+                              crossAxisSpacing: 8,
+                            ),
+                            itemCount: filtered.length,
+                            itemBuilder: (context, index) {
+                              final item = filtered[index];
+                              final active = item == selectedValue;
+                              return OutlinedButton(
+                                onPressed: () => Navigator.of(ctx).pop(item),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 4),
+                                  foregroundColor: active
+                                      ? Colors.white
+                                      : AppPalette.primaryBrown,
+                                  backgroundColor: active
+                                      ? AppPalette.primaryBrown
+                                      : Colors.transparent,
+                                  side: const BorderSide(
+                                      color: AppPalette.primaryBrown),
+                                ),
+                                child: Text(
+                                  item,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<String?> _showRadicalOptionSheet({
+    required List<String> options,
+    required Map<String, int> strokeByRadical,
+    required String? selectedValue,
+  }) {
+    const strokeBuckets = <(int, String)>[
+      (0, '全部'),
+      (1, '1画'),
+      (2, '2画'),
+      (3, '3画'),
+      (4, '4画'),
+      (5, '5画'),
+      (6, '6画'),
+      (7, '7画以上'),
+    ];
+
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: const Color(0xFFF7EEEE),
+      builder: (ctx) {
+        var bucket = 0;
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            final filtered = options.where((radical) {
+              if (bucket == 0) {
+                return true;
+              }
+              final count = strokeByRadical[radical];
+              if (count == null) {
+                return false;
+              }
+              return bucket == 7 ? count >= 7 : count == bucket;
+            }).toList(growable: false);
+
+            return SizedBox(
+              height: 520,
+              child: Column(
+                children: <Widget>[
+                  const SizedBox(height: 4),
+                  const Text(
+                    '按部首筛选',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: () => Navigator.of(ctx).pop(''),
+                    child: const Text('清除筛选'),
+                  ),
+                  SizedBox(
+                    height: 36,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      children: <Widget>[
+                        for (final (id, label) in strokeBuckets)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ChoiceChip(
+                              label: Text(label),
+                              selected: bucket == id,
+                              onSelected: (_) =>
+                                  setSheetState(() => bucket = id),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: GridView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 6,
+                        childAspectRatio: 1.1,
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                      ),
+                      itemCount: filtered.length,
+                      itemBuilder: (context, index) {
+                        final item = filtered[index];
+                        final active = item == selectedValue;
+                        return OutlinedButton(
+                          onPressed: () => Navigator.of(ctx).pop(item),
+                          style: OutlinedButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            foregroundColor: active
+                                ? Colors.white
+                                : AppPalette.primaryBrown,
+                            backgroundColor: active
+                                ? AppPalette.primaryBrown
+                                : Colors.transparent,
+                            side: const BorderSide(
+                                color: AppPalette.primaryBrown),
+                          ),
+                          child: Text(
+                            item,
+                            style: const TextStyle(fontSize: 20),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
         );
       },
     );
@@ -306,6 +583,7 @@ class _HomePageState extends ConsumerState<HomePage> {
   @override
   Widget build(BuildContext context) {
     final warmup = ref.watch(dictionaryWarmUpProvider);
+    final recentChars = ref.watch(recentCharsProvider);
 
     return Scaffold(
       body: warmup.when(
@@ -338,73 +616,72 @@ class _HomePageState extends ConsumerState<HomePage> {
         data: (_) => SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 14, 18, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                _buildLogo(),
-                const SizedBox(height: 18),
-                HanziSearchBar(
-                  controller: _searchController,
-                  onSearchTap: _performSearch,
-                  onSubmitted: (_) => _performSearch(),
-                  onCameraTap: () => _showSnack('拍照识字将在后续版本开放'),
-                ),
-                const SizedBox(height: 18),
-                Row(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    FilterActionButton(
-                      label: '拼音',
-                      icon: Icons.abc_rounded,
-                      onTap: _pickPinyin,
-                      activeValue: _criteria.pinyin,
+                    _buildLogo(),
+                    const SizedBox(height: 18),
+                    HanziSearchBar(
+                      controller: _searchController,
+                      hintText: '输入汉字或拼音查询',
+                      onSearchTap: _performSearch,
+                      onSubmitted: (_) => _performSearch(),
+                      onCameraTap: () => _showSnack('拍照识字将在后续版本开放'),
                     ),
-                    const SizedBox(width: 12),
-                    FilterActionButton(
-                      label: '笔画',
-                      icon: Icons.brush_rounded,
-                      onTap: _pickStrokeCount,
-                      activeValue: _criteria.strokeCount?.toString(),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: <Widget>[
+                        FilterActionButton(
+                          label: '拼音',
+                          icon: Icons.abc_rounded,
+                          onTap: _pickPinyin,
+                          activeValue: _criteria.pinyin,
+                        ),
+                        const SizedBox(width: 12),
+                        FilterActionButton(
+                          label: '笔画',
+                          icon: Icons.brush_rounded,
+                          onTap: _pickStrokeCount,
+                          activeValue: _criteria.strokeCount?.toString(),
+                        ),
+                        const SizedBox(width: 12),
+                        FilterActionButton(
+                          label: '部首',
+                          icon: Icons.auto_awesome_mosaic_rounded,
+                          onTap: _pickRadical,
+                          activeValue: _criteria.radical,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 12),
-                    FilterActionButton(
-                      label: '部首',
-                      icon: Icons.auto_awesome_mosaic_rounded,
-                      onTap: _pickRadical,
-                      activeValue: _criteria.radical,
-                    ),
+                    if (_searchResults.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 18),
+                      _buildResultPanel(
+                        title: '查询结果（共 ${_searchResults.length} 字）',
+                        data: _searchResults,
+                        expanded: _searchPanelExpanded,
+                        onToggle: () => setState(
+                          () => _searchPanelExpanded = !_searchPanelExpanded,
+                        ),
+                      ),
+                    ],
+                    if (!_criteria.isEmpty) ...<Widget>[
+                      const SizedBox(height: 18),
+                      _buildFilterSection(),
+                    ],
+                    if (recentChars.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 18),
+                      _buildRecentSection(),
+                    ],
+                    const SizedBox(height: 18),
+                    _buildExamplesSection(),
+                    const SizedBox(height: 14),
+                    _buildConfusableSection(),
                   ],
                 ),
-                if (_searchResults.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 18),
-                  _buildResultPanel(
-                    title: '查询结果（共 ${_searchResults.length} 字）',
-                    data: _searchResults,
-                    expanded: _searchPanelExpanded,
-                    onToggle: () => setState(
-                        () => _searchPanelExpanded = !_searchPanelExpanded),
-                  ),
-                ],
-                if (_filterResults.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 18),
-                  _buildResultPanel(
-                    title: '筛选结果（共 ${_filterResultsAll.length} 字）',
-                    data: _filterResults,
-                    expanded: _filterPanelExpanded,
-                    onToggle: () => setState(
-                        () => _filterPanelExpanded = !_filterPanelExpanded),
-                    onShowAll:
-                        _filterResultsAll.length > _filterResults.length
-                            ? () => setState(() {
-                                  _filterResults = _filterResultsAll;
-                                })
-                            : null,
-                  ),
-                ],
-                const SizedBox(height: 18),
-                _buildExamplesSection(),
-                const SizedBox(height: 14),
-                _buildConfusableSection(),
-              ],
+              ),
             ),
           ),
         ),
@@ -413,6 +690,85 @@ class _HomePageState extends ConsumerState<HomePage> {
         currentIndex: 0,
         onTap: _onBottomNavTap,
       ),
+    );
+  }
+
+  /// 筛选结果区块：超过 80 字展开后使用固定高度的真惰性网格，兼顾流畅度。
+  Widget _buildFilterSection() {
+    final hasMore = _filterResultsAll.length > _filterResults.length;
+    return CollapsibleHanziSection(
+      title: '筛选结果（共 ${_filterResultsAll.length} 字）',
+      expanded: _filterPanelExpanded,
+      onToggle: () =>
+          setState(() => _filterPanelExpanded = !_filterPanelExpanded),
+      trailingAction: TextButton(
+        onPressed: _clearAllFilters,
+        child: const Text(
+          '清空筛选',
+          style: TextStyle(color: AppPalette.primaryBrown),
+        ),
+      ),
+      child: _filterResultsAll.isEmpty
+          ? Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Column(
+                children: <Widget>[
+                  const Text(
+                    '没有同时满足当前条件的汉字',
+                    style: TextStyle(color: Color(0xFF7B6565)),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton(
+                    onPressed: _clearAllFilters,
+                    child: const Text('清除全部筛选'),
+                  ),
+                ],
+              ),
+            )
+          : Column(
+              children: <Widget>[
+                if (_filterResults.length > _filterResultPageSize)
+                  SizedBox(
+                    height: 520,
+                    child: Scrollbar(
+                      child: GridView.builder(
+                        gridDelegate:
+                            const SliverGridDelegateWithMaxCrossAxisExtent(
+                          maxCrossAxisExtent: 94,
+                          mainAxisSpacing: 12,
+                          crossAxisSpacing: 12,
+                          mainAxisExtent: 106,
+                        ),
+                        itemCount: _filterResults.length,
+                        itemBuilder: (context, index) {
+                          final entry = _filterResults[index];
+                          return HanziGridCard(
+                            entry: entry,
+                            onTap: () => _openDetail(entry.char),
+                          );
+                        },
+                      ),
+                    ),
+                  )
+                else
+                  _buildHanziGrid(_filterResults),
+                if (hasMore)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Center(
+                      child: TextButton(
+                        onPressed: () => setState(() {
+                          _filterResults = _filterResultsAll;
+                        }),
+                        child: const Text(
+                          '已显示前 80 字，点击显示全部',
+                          style: TextStyle(color: AppPalette.primaryBrown),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
     );
   }
 
@@ -459,29 +815,35 @@ class _HomePageState extends ConsumerState<HomePage> {
     required List<CharacterEntry> data,
     required bool expanded,
     required VoidCallback onToggle,
-    VoidCallback? onShowAll,
   }) {
     return CollapsibleHanziSection(
       title: title,
       expanded: expanded,
       onToggle: onToggle,
-      child: Column(
-        children: <Widget>[
-          _buildHanziGrid(data),
-          if (onShowAll != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Center(
-                child: TextButton(
-                  onPressed: onShowAll,
-                  child: const Text(
-                    '已显示前 80 字，点击显示全部',
-                    style: TextStyle(color: AppPalette.primaryBrown),
-                  ),
-                ),
-              ),
-            ),
-        ],
+      child: _buildHanziGrid(data),
+    );
+  }
+
+  Widget _buildRecentSection() {
+    final recents = ref.watch(recentCharacterEntriesProvider);
+    return CollapsibleHanziSection(
+      title: '最近查看',
+      expanded: _recentExpanded,
+      onToggle: () => setState(() => _recentExpanded = !_recentExpanded),
+      trailingAction: TextButton(
+        onPressed: () => ref.read(recentCharsProvider.notifier).clear(),
+        child: const Text(
+          '清空',
+          style: TextStyle(color: AppPalette.primaryBrown),
+        ),
+      ),
+      child: recents.when(
+        loading: () => const Padding(
+          padding: EdgeInsets.all(18),
+          child: Center(child: CircularProgressIndicator()),
+        ),
+        error: (_, __) => const Text('加载失败'),
+        data: _buildHanziGrid,
       ),
     );
   }
@@ -508,7 +870,8 @@ class _HomePageState extends ConsumerState<HomePage> {
     return CollapsibleHanziSection(
       title: '易错汉字',
       expanded: _confusablesExpanded,
-      onToggle: () => setState(() => _confusablesExpanded = !_confusablesExpanded),
+      onToggle: () =>
+          setState(() => _confusablesExpanded = !_confusablesExpanded),
       child: confusables.when(
         loading: () => const Padding(
           padding: EdgeInsets.all(18),
