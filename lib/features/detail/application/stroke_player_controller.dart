@@ -12,14 +12,11 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
   }) : super(StrokePlayerState.initial(
           totalStrokes: totalStrokes,
           strokeWeights: strokeWeights,
-        )) {
-    _ticker = Timer.periodic(_tickDuration, _onTick);
-    // A fresh Stopwatch measures nothing until started; without this the
-    // wall clock reads 0 forever and playback never advances.
-    _wallClock.start();
-  }
+        ));
 
-  late final Timer _ticker;
+  Timer? _ticker;
+  Timer? _loopTimer;
+  bool _loop = false;
   static const Duration _tickDuration = Duration(milliseconds: 16);
   static const double _minVisibleProgress = 0.01;
   // Matches _tickDuration; a const Duration property can't be used in
@@ -38,7 +35,35 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
   // ahead by seconds in a single frame.
   static const double _maxTickSeconds = 0.1;
 
+  bool get loop => _loop;
+
+  void setLoop(bool enabled) {
+    _loop = enabled;
+    if (!enabled) {
+      _loopTimer?.cancel();
+      _loopTimer = null;
+    }
+  }
+
+  void _startTicker() {
+    _loopTimer?.cancel();
+    _loopTimer = null;
+    _wallClock
+      ..reset()
+      ..start();
+    _ticker ??= Timer.periodic(_tickDuration, _onTick);
+  }
+
+  void _stopTicker() {
+    _ticker?.cancel();
+    _ticker = null;
+    _wallClock.stop();
+    _loopTimer?.cancel();
+    _loopTimer = null;
+  }
+
   void setTotalStrokes(int total) {
+    _stopTicker();
     final safe = total < 0 ? 0 : total;
     state = StrokePlayerState.initial(totalStrokes: safe);
   }
@@ -59,13 +84,30 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
         progress: _minVisibleProgress,
         isPlaying: true,
       );
+      _startTicker();
       return;
     }
 
     state = state.copyWith(isPlaying: true);
+    _startTicker();
+  }
+
+  void replay() {
+    if (state.totalStrokes == 0) {
+      return;
+    }
+    _loopTimer?.cancel();
+    _loopTimer = null;
+    state = state.copyWith(
+      currentStrokeIndex: 0,
+      progress: _minVisibleProgress,
+      isPlaying: true,
+    );
+    _startTicker();
   }
 
   void pause() {
+    _stopTicker();
     state = state.copyWith(isPlaying: false);
   }
 
@@ -75,6 +117,7 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
     if (state.totalStrokes == 0) {
       return;
     }
+    _stopTicker();
     final clamped = index.clamp(0, state.totalStrokes - 1);
     state = state.copyWith(
       currentStrokeIndex: clamped,
@@ -87,6 +130,7 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
     if (state.totalStrokes == 0) {
       return;
     }
+    _stopTicker();
 
     // Keep stepping deterministic: one tap moves to the next stroke and keeps it visible.
     final next = state.currentStrokeIndex + 1;
@@ -110,6 +154,7 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
     if (state.totalStrokes == 0) {
       return;
     }
+    _stopTicker();
 
     if (state.completed) {
       state = state.copyWith(
@@ -138,7 +183,11 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
   }
 
   void reset() {
-    state = StrokePlayerState.initial(totalStrokes: state.totalStrokes);
+    _stopTicker();
+    state = StrokePlayerState.initial(
+      totalStrokes: state.totalStrokes,
+      strokeWeights: state.strokeWeights,
+    ).copyWith(speed: state.speed);
   }
 
   void setSpeed(double speed) {
@@ -179,6 +228,7 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
     }
 
     if (state.completed) {
+      _stopTicker();
       state = state.copyWith(isPlaying: false);
       return;
     }
@@ -203,11 +253,15 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
 
     final nextIndex = state.currentStrokeIndex + 1;
     if (nextIndex >= state.totalStrokes) {
+      _stopTicker();
       state = state.copyWith(
         currentStrokeIndex: state.totalStrokes,
         progress: 1,
         isPlaying: false,
       );
+      if (_loop) {
+        _loopTimer = Timer(const Duration(milliseconds: 600), replay);
+      }
       return;
     }
 
@@ -222,7 +276,7 @@ class StrokePlayerController extends StateNotifier<StrokePlayerState> {
 
   @override
   void dispose() {
-    _ticker.cancel();
+    _stopTicker();
     super.dispose();
   }
 }

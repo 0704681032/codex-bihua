@@ -184,4 +184,55 @@ void main() {
     );
     controller.dispose();
   });
+
+  test('reset preserves strokeWeights and speed', () {
+    final controller = StrokePlayerController(
+      totalStrokes: 3,
+      strokeWeights: const <double>[0.6, 1.0, 1.3],
+    )
+      ..setSpeed(2.0)
+      ..togglePlay()
+      ..advanceSeconds(0.1)
+      ..reset();
+
+    expect(controller.state.isPlaying, isFalse);
+    expect(controller.state.currentStrokeIndex, 3);
+    expect(controller.state.speed, 2.0);
+    expect(controller.state.strokeWeights, const <double>[0.6, 1.0, 1.3]);
+    controller.dispose();
+  });
+
+  test('replay restarts from stroke 0 and preserves speed', () {
+    final controller = StrokePlayerController(totalStrokes: 3)
+      ..setSpeed(2.0)
+      ..replay();
+
+    expect(controller.state.isPlaying, isTrue);
+    expect(controller.state.currentStrokeIndex, 0);
+    expect(controller.state.speed, 2.0);
+    expect(controller.state.progress, lessThan(0.05));
+    controller.dispose();
+  });
+
+  test('loop mode replays after completion and pause cancels pending loop',
+      () async {
+    final controller = StrokePlayerController(totalStrokes: 1)
+      ..setLoop(true)
+      ..setSpeed(2.0)
+      ..togglePlay();
+
+    for (var i = 0; i < 60 && !controller.state.completed; i += 1) {
+      controller.advanceSeconds(0.05);
+    }
+    expect(controller.state.completed, isTrue);
+    expect(controller.state.isPlaying, isFalse);
+
+    await Future<void>.delayed(const Duration(milliseconds: 700));
+    expect(controller.state.isPlaying, isTrue);
+    expect(controller.state.currentStrokeIndex, 0);
+
+    controller.pause();
+    expect(controller.state.isPlaying, isFalse);
+    controller.dispose();
+  });
 }
