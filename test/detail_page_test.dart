@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:bihua/core/application/app_settings_controller.dart';
+import 'package:bihua/core/router/app_router.dart';
 import 'package:bihua/features/detail/application/reference_data.dart';
 import 'package:bihua/features/detail/presentation/detail_page.dart';
 import 'package:bihua/features/detail/presentation/widgets/stroke_canvas.dart';
 import 'package:bihua/features/dictionary/application/dictionary_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -301,5 +304,181 @@ void main() {
     } finally {
       handle.dispose();
     }
+  });
+
+  testWidgets('cold-start back button on detail page navigates to home',
+      (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+          ...detailReferenceOverrides(<String>['火']),
+        ],
+        child: const MaterialApp(
+          home: DetailPage(char: '火'),
+          onGenerateRoute: AppRouter.onGenerateRoute,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('火的笔顺详情'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('汉字举例'), findsOneWidget);
+  });
+
+  testWidgets('guide mode toggle cycles and updates appSettingsProvider',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 1400));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+          ...detailReferenceOverrides(<String>['火']),
+        ],
+        child: const MaterialApp(
+          home: DetailPage(char: '火'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(DetailPage)));
+    expect(container.read(appSettingsProvider).guideMode, GridGuideMode.tian);
+
+    await tester.tap(find.byTooltip('切换书写格'));
+    await tester.pump();
+    expect(container.read(appSettingsProvider).guideMode, GridGuideMode.mi);
+    expect(find.text('已切换为米字格'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('切换书写格'));
+    await tester.pump();
+    expect(container.read(appSettingsProvider).guideMode, GridGuideMode.none);
+
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('settings sheet toggles loopPlay and share copies to clipboard',
+      (tester) async {
+    String? copiedText;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copiedText = (call.arguments as Map<dynamic, dynamic>)['text'] as String?;
+      }
+      return null;
+    });
+
+    await tester.binding.setSurfaceSize(const Size(430, 1400));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+          ...detailReferenceOverrides(<String>['火']),
+        ],
+        child: const MaterialApp(
+          home: DetailPage(char: '火'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('分享'));
+    await tester.pump();
+    expect(copiedText, contains('火'));
+    expect(find.text('已复制分享内容'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('循环播放'), findsOneWidget);
+
+    await tester.tap(find.text('循环播放'));
+    await tester.pump();
+    final container =
+        ProviderScope.containerOf(tester.element(find.byType(DetailPage)));
+    expect(container.read(appSettingsProvider).loopPlay, isTrue);
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('multi-char search shows queue strip and switches characters',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 1400));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+          ...detailReferenceOverrides(<String>['笔', '顺']),
+        ],
+        child: const MaterialApp(
+          onGenerateRoute: AppRouter.onGenerateRoute,
+          home: DetailPage(char: '笔'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, '笔顺');
+    await tester.tap(find.byIcon(Icons.search_rounded).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('当前词组：'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, '顺'));
+    await tester.pumpAndSettle();
+    expect(find.text('顺的笔顺详情'), findsOneWidget);
+
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('every Ink background has a direct Material surface without opaque Container cover',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(430, 1400));
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: <Override>[
+          dictionaryRepositoryProvider
+              .overrideWithValue(FakeDictionaryRepository()),
+          ...detailReferenceOverrides(<String>['火']),
+        ],
+        child: const MaterialApp(
+          home: DetailPage(char: '火'),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final inks = find.byType(Ink);
+    expect(inks, findsAtLeastNWidgets(4));
+
+    for (final inkElement in inks.evaluate()) {
+      var foundOpaqueContainerBeforeMaterial = false;
+      inkElement.visitAncestorElements((ancestor) {
+        final widget = ancestor.widget;
+        if (widget is Material) {
+          return false; // 到达画布宿主 Material，停止向上检查。
+        }
+        if (widget is Container && widget.decoration is BoxDecoration) {
+          final dec = widget.decoration! as BoxDecoration;
+          if (dec.color != null && dec.color!.a > 0) {
+            foundOpaqueContainerBeforeMaterial = true;
+            return false;
+          }
+        }
+        return true;
+      });
+      expect(foundOpaqueContainerBeforeMaterial, isFalse,
+          reason: 'Ink 背景不得被祖先不透明 Container 遮挡');
+    }
+
+    await tester.binding.setSurfaceSize(null);
   });
 }

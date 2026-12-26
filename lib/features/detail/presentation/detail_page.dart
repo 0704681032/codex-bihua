@@ -6,16 +6,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
+import '../../../core/application/app_settings_controller.dart';
 import '../../../core/application/brightness_controller.dart';
 import '../../../core/router/app_router.dart';
+import '../../../core/router/web_url.dart' as web_url;
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/hanzi_search_bar.dart';
 import '../../../core/widgets/main_bottom_nav.dart';
 import '../../dictionary/application/dictionary_providers.dart';
 import '../../dictionary/application/hanzi_input_sanitizer.dart';
+import '../../dictionary/application/recent_chars_provider.dart';
 import '../../dictionary/domain/character_entry.dart';
 import '../../dictionary/domain/dictionary_repository.dart';
 import '../../dictionary/domain/stroke_path.dart';
+import '../application/definition_formatter.dart';
 import '../application/playback_speeds.dart';
 import '../application/reference_data.dart';
 import '../application/stroke_classifier.dart';
@@ -38,9 +42,14 @@ bool isTtsLanguageResultAccepted(dynamic result) {
 }
 
 class DetailPage extends ConsumerStatefulWidget {
-  const DetailPage({super.key, required this.char});
+  const DetailPage({
+    super.key,
+    required this.char,
+    this.queue = const <String>[],
+  });
 
   final String char;
+  final List<String> queue;
 
   /// 测试观测点:最近一次构建的播放器 provider,供集成测试读取
   /// 真实状态机(避免复现随机 sessionId)。
@@ -102,8 +111,14 @@ class _DetailPageState extends ConsumerState<DetailPage>
   FlutterTts? _tts;
   final String _playerSessionId = UniqueKey().toString();
   String? _autoPlayStartedKey;
+  String? _recordedRecentChar;
   bool _ttsInitializing = true;
   bool _ttsAvailable = false;
+  late List<String> _queue;
+
+  CharacterEntry? _cachedEntry;
+  List<double> _cachedStrokeWeights = const <double>[];
+  List<String> _cachedStrokeNames = const <String>[];
 
   /// 笔顺动画区的锚点：点击笔顺表某笔后把动画区滚回视野。
   final GlobalKey _animationSectionKey = GlobalKey();
@@ -117,6 +132,7 @@ class _DetailPageState extends ConsumerState<DetailPage>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _searchController = TextEditingController(text: widget.char);
+    _queue = widget.queue;
     _initTts();
   }
 
@@ -126,6 +142,9 @@ class _DetailPageState extends ConsumerState<DetailPage>
     if (oldWidget.char != widget.char) {
       _searchController.text = widget.char;
       unawaited(_stopSpeaking());
+    }
+    if (oldWidget.queue != widget.queue) {
+      _queue = widget.queue;
     }
   }
 
@@ -137,14 +156,38 @@ class _DetailPageState extends ConsumerState<DetailPage>
     super.dispose();
   }
 
-  /// 页面不可见就停掉朗读:Android 的 TTS 引擎不会因为应用退到后台而
+  /// 页面不可见就停掉朗读和播放:Android 的 TTS 引擎不会因为应用退到后台而
   /// 自己停下。不用 inactive——下拉通知栏、弹系统对话框都会触发它。
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
+      _currentPlayer()?.pause();
       unawaited(_stopSpeaking());
     }
+  }
+
+  StrokePlayerKey _playerKeyFor(CharacterEntry entry) {
+    _ensureDerivedCache(entry);
+    return StrokePlayerKey(
+      sessionId: _playerSessionId,
+      char: entry.char,
+      totalStrokes: entry.strokes.length,
+      strokeWeights: _cachedStrokeWeights,
+    );
+  }
+
+  StrokePlayerKey? _currentPlayerKey() {
+    if (!mounted) {
+      return null;
+    }
+    final entry = ref.read(characterByCharProvider(widget.char)).valueOrNull;
+    return entry == null ? null : _playerKeyFor(entry);
+  }
+
+  StrokePlayerController? _currentPlayer() {
+    final key = _currentPlayerKey();
+    return key == null ? null : ref.read(strokePlayerProvider(key).notifier);
   }
 
   Future<void> _initTts() async {
@@ -234,11 +277,35 @@ class _DetailPageState extends ConsumerState<DetailPage>
       return;
     }
 
-    final target = chars.first;
+    final repo = ref.read(dictionaryRepositoryProvider);
     final token = ++_searchToken;
+    if (chars.length > 1) {
+      final found = await repo.searchByChars(chars);
+      if (!mounted || token != _searchToken) {
+        return;
+      }
+      if (found.isEmpty) {
+        _showSnack('字库中暂未收录这些汉字');
+        return;
+      }
+      final nextQueue = found.map((e) => e.char).toList(growable: false);
+      final target = nextQueue.first;
+      if (target == widget.char) {
+        setState(() => _queue = nextQueue);
+        _currentPlayer()?.replay();
+        return;
+      }
+      Navigator.of(context).pushReplacementNamed(
+        AppRouter.detailRouteFor(target),
+        arguments: DetailRouteArgs(char: target, queue: nextQueue),
+      );
+      return;
+    }
+
+    final target = chars.first;
     final CharacterEntry? entry;
     try {
-      entry = await ref.read(dictionaryRepositoryProvider).getByChar(target);
+      entry = await repo.getByChar(target);
     } on StrokeShardLoadException {
       if (mounted && token == _searchToken) {
         _showSnack('笔画资源加载失败，请重试');
@@ -257,6 +324,37 @@ class _DetailPageState extends ConsumerState<DetailPage>
       AppRouter.detailRouteFor(target),
       arguments: DetailRouteArgs(char: target),
     );
+  }
+
+  Future<void> _shareCurrentChar(CharacterEntry? entry) async {
+    final url = web_url.buildDetailShareUrl(widget.char);
+    final String text;
+    if (entry == null) {
+      text = url ?? '汉字笔画：${widget.char}';
+    } else {
+      _ensureDerivedCache(entry);
+      final strokeText = _cachedStrokeNames.isEmpty
+          ? '${entry.strokeCount}画'
+          : _cachedStrokeNames.join('、');
+      final summary =
+          '${entry.char}（${entry.pinyin}，部首：${entry.radical}，共${entry.strokeCount}画，笔顺：$strokeText）';
+      text = url == null ? summary : '$summary\n$url';
+    }
+    await Clipboard.setData(ClipboardData(text: text));
+    _showSnack('已复制分享内容');
+  }
+
+  void _ensureDerivedCache(CharacterEntry entry) {
+    if (identical(_cachedEntry, entry)) {
+      return;
+    }
+    _cachedEntry = entry;
+    _cachedStrokeWeights = _strokeWeights(entry);
+    _cachedStrokeNames = _resolveStrokeNames(entry);
+  }
+
+  bool _isEditingText() {
+    return FocusManager.instance.primaryFocus?.context?.widget is EditableText;
   }
 
   Future<void> _speakText(String text) async {
@@ -304,19 +402,29 @@ class _DetailPageState extends ConsumerState<DetailPage>
   Widget build(BuildContext context) {
     final characterAsync = ref.watch(characterByCharProvider(widget.char));
 
+    final loadedEntry = characterAsync.valueOrNull;
+
     return Scaffold(
       appBar: AppBar(
         title: Text('${widget.char}的笔顺详情'),
         leading: IconButton(
           tooltip: '返回',
           icon: const Icon(Icons.arrow_back_ios_new_rounded),
-          onPressed: () => Navigator.of(context).maybePop(),
+          onPressed: () {
+            final navigator = Navigator.of(context);
+            if (navigator.canPop()) {
+              navigator.maybePop();
+            } else {
+              navigator.pushNamedAndRemoveUntil(
+                  AppRouter.home, (route) => false);
+            }
+          },
         ),
         actions: <Widget>[
           IconButton(
             tooltip: '分享',
             icon: const Icon(Icons.share_rounded),
-            onPressed: () => _showSnack('分享功能将在后续版本开放'),
+            onPressed: () => _shareCurrentChar(loadedEntry),
           ),
         ],
       ),
@@ -345,34 +453,56 @@ class _DetailPageState extends ConsumerState<DetailPage>
         ),
         data: (entry) {
           if (entry == null) {
-            return const Center(child: Text('未找到该汉字'));
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const Text('未找到该汉字'),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.of(context)
+                        .pushNamedAndRemoveUntil(
+                            AppRouter.home, (route) => false),
+                    icon: const Icon(Icons.home_rounded),
+                    label: const Text('返回首页'),
+                  ),
+                ],
+              ),
+            );
           }
 
-          final key = StrokePlayerKey(
-            sessionId: _playerSessionId,
-            char: entry.char,
-            totalStrokes: entry.strokes.length,
-            strokeWeights: _strokeWeights(entry),
-          );
+          _ensureDerivedCache(entry);
+          final key = _playerKeyFor(entry);
           final provider = strokePlayerProvider(key);
           DetailPage.lastPlayerProvider = provider;
           final player = ref.read(provider.notifier);
           final autoPlayKey =
               '${key.sessionId}:${entry.char}:${entry.strokes.length}';
-          if (_autoPlayStartedKey != autoPlayKey) {
+          if (_autoPlayStartedKey != autoPlayKey ||
+              _recordedRecentChar != entry.char) {
+            final shouldAutoPlay = _autoPlayStartedKey != autoPlayKey;
+            final shouldRecordRecent = _recordedRecentChar != entry.char;
             _autoPlayStartedKey = autoPlayKey;
+            _recordedRecentChar = entry.char;
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!mounted) {
                 return;
               }
-              player.setSpeed(PlaybackSpeeds.defaultSpeed);
-              if (!ref.read(provider).isPlaying) {
-                player.togglePlay();
+              if (shouldRecordRecent) {
+                ref.read(recentCharsProvider.notifier).record(entry.char);
+              }
+              if (shouldAutoPlay) {
+                final settings = ref.read(appSettingsProvider);
+                player.setSpeed(settings.defaultSpeed);
+                player.setLoop(settings.loopPlay);
+                if (settings.autoPlay && !ref.read(provider).isPlaying) {
+                  player.togglePlay();
+                }
               }
             });
           }
 
-          final strokeNames = _resolveStrokeNames(entry);
+          final strokeNames = _cachedStrokeNames;
           // 组词/中文释义共用一次按字分片加载(~33KB, 一次解码同时供应
           // 两区); 两个区块都折叠时不发起任何参考数据请求。
           final referenceAsync = (_explanationExpanded || _wordsExpanded)
@@ -382,103 +512,169 @@ class _DetailPageState extends ConsumerState<DetailPage>
           final wordCards = _resolveWordCards(entry, datasetWords);
           final definitions = _resolveDefinitions(entry);
 
-          return SafeArea(
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      HanziSearchBar(
-                        controller: _searchController,
-                        hintText: '输入汉字查看笔顺',
-                        onSearchTap: () =>
-                            _searchAndOpen(_searchController.text),
-                        onSubmitted: _searchAndOpen,
-                        onCameraTap: () => _showSnack('拍照识字将在后续版本开放'),
-                      ),
-                      const SizedBox(height: 10),
-                      _buildTopActionBar(entry),
-                      const SizedBox(height: 10),
-                      _SectionCard(
-                        key: _animationSectionKey,
-                        title: '笔顺动画',
-                        expanded: true,
-                        showToggle: false,
-                        // 播放态每 16ms 变一次:只让动画区重建,页面其余部分
-                        // (搜索栏、笔顺表、组词网格…)不跟着 60Hz 重排。
-                        child: Column(
-                          children: <Widget>[
-                            Consumer(
-                              builder: (context, ref, _) => StrokeCanvas(
-                                entry: entry,
-                                playerState: ref.watch(provider),
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            // 控件只在「播放/暂停」「速度」变化时重建:它们的 Ink
-                            // 每次重建都会让整个 Material 重画,整页跟着重录。
-                            Consumer(
-                              builder: (context, ref, _) =>
-                                  _buildPlayerControls(
-                                isPlaying: ref.watch(
-                                    provider.select((s) => s.isPlaying)),
-                                speed: ref.watch(
-                                    provider.select((s) => s.speed)),
-                                controller: player,
-                              ),
-                            ),
+          return CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              const SingleActivator(LogicalKeyboardKey.space): () {
+                if (!_isEditingText()) {
+                  player.togglePlay();
+                }
+              },
+              const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
+                if (!_isEditingText()) {
+                  player.previousStroke();
+                }
+              },
+              const SingleActivator(LogicalKeyboardKey.arrowRight): () {
+                if (!_isEditingText()) {
+                  player.nextStroke();
+                }
+              },
+              const SingleActivator(LogicalKeyboardKey.keyR): () {
+                if (!_isEditingText()) {
+                  player.replay();
+                }
+              },
+            },
+            child: Focus(
+              autofocus: true,
+              child: SafeArea(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 540),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 18),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          HanziSearchBar(
+                            controller: _searchController,
+                            hintText: '输入汉字查看笔顺',
+                            onSearchTap: () =>
+                                _searchAndOpen(_searchController.text),
+                            onSubmitted: _searchAndOpen,
+                            onCameraTap: () => _showSnack('拍照识字将在后续版本开放'),
+                          ),
+                          if (_queue.length > 1) ...<Widget>[
+                            const SizedBox(height: 8),
+                            _buildQueueStrip(entry.char),
                           ],
-                        ),
+                          const SizedBox(height: 10),
+                          _buildTopActionBar(entry),
+                          const SizedBox(height: 10),
+                          _SectionCard(
+                            key: _animationSectionKey,
+                            title: '笔顺动画',
+                            expanded: true,
+                            showToggle: false,
+                            // 播放态每 16ms 变一次:只让动画区重建,页面其余部分
+                            // (搜索栏、笔顺表、组词网格…)不跟着 60Hz 重排。
+                            child: Column(
+                              children: <Widget>[
+                                GestureDetector(
+                                  onTap: player.togglePlay,
+                                  child: Consumer(
+                                    builder: (context, ref, _) => StrokeCanvas(
+                                      entry: entry,
+                                      playerState: ref.watch(provider),
+                                      guideMode: ref.watch(appSettingsProvider
+                                          .select((s) => s.guideMode)),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                // 仅在当前笔画索引/完成态变化时刷新，绝不 watch progress。
+                                Consumer(
+                                  builder: (context, ref, _) {
+                                    final progressSummary = ref.watch(
+                                      provider.select(
+                                        (s) => (
+                                          s.currentStrokeIndex,
+                                          s.completed,
+                                          s.totalStrokes,
+                                        ),
+                                      ),
+                                    );
+                                    return _buildStrokeStatusLine(
+                                      currentIndex: progressSummary.$1,
+                                      completed: progressSummary.$2,
+                                      totalStrokes: progressSummary.$3,
+                                      strokeNames: strokeNames,
+                                    );
+                                  },
+                                ),
+                                const SizedBox(height: 8),
+                                // 控件只在「播放/暂停」「速度」变化时重建:它们的 Ink
+                                // 每次重建都会让整个 Material 重画,整页跟着重录。
+                                Consumer(
+                                  builder: (context, ref, _) =>
+                                      _buildPlayerControls(
+                                    isPlaying: ref.watch(
+                                        provider.select((s) => s.isPlaying)),
+                                    speed: ref.watch(
+                                        provider.select((s) => s.speed)),
+                                    controller: player,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          _SectionCard(
+                            title: '基本信息',
+                            expanded: _basicInfoExpanded,
+                            onToggle: () {
+                              setState(() {
+                                _basicInfoExpanded = !_basicInfoExpanded;
+                              });
+                            },
+                            child: _buildBasicInfo(entry, strokeNames),
+                          ),
+                          const SizedBox(height: 10),
+                          _SectionCard(
+                            title: '笔顺表：共${entry.strokeCount}笔',
+                            expanded: _strokeTableExpanded,
+                            onToggle: () {
+                              setState(() {
+                                _strokeTableExpanded = !_strokeTableExpanded;
+                              });
+                            },
+                            child:
+                                _buildStrokeTable(entry, strokeNames, player),
+                          ),
+                          const SizedBox(height: 10),
+                          _SectionCard(
+                            title: '汉字解释',
+                            expanded: _explanationExpanded,
+                            onToggle: () {
+                              setState(() {
+                                _explanationExpanded = !_explanationExpanded;
+                              });
+                            },
+                            child: _buildExplanationBlock(
+                              entry,
+                              definitions,
+                              referenceAsync,
+                              wordCards,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          _SectionCard(
+                            title: '组词举例',
+                            expanded: _wordsExpanded,
+                            onToggle: () {
+                              setState(() {
+                                _wordsExpanded = !_wordsExpanded;
+                              });
+                            },
+                            child: _buildWordsGrid(
+                              entry.char,
+                              referenceAsync,
+                              wordCards,
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 10),
-                      _SectionCard(
-                        title: '基本信息',
-                        expanded: _basicInfoExpanded,
-                        onToggle: () {
-                          setState(() {
-                            _basicInfoExpanded = !_basicInfoExpanded;
-                          });
-                        },
-                        child: _buildBasicInfo(entry, strokeNames),
-                      ),
-                      const SizedBox(height: 10),
-                      _SectionCard(
-                        title: '笔顺表：共${entry.strokeCount}笔',
-                        expanded: _strokeTableExpanded,
-                        onToggle: () {
-                          setState(() {
-                            _strokeTableExpanded = !_strokeTableExpanded;
-                          });
-                        },
-                        child: _buildStrokeTable(entry, strokeNames, player),
-                      ),
-                      const SizedBox(height: 10),
-                      _SectionCard(
-                        title: '汉字解释',
-                        expanded: _explanationExpanded,
-                        onToggle: () {
-                          setState(() {
-                            _explanationExpanded = !_explanationExpanded;
-                          });
-                        },
-                        child: _buildExplanationBlock(
-                            entry, definitions, referenceAsync),
-                      ),
-                      const SizedBox(height: 10),
-                      _SectionCard(
-                        title: '组词举例',
-                        expanded: _wordsExpanded,
-                        onToggle: () {
-                          setState(() {
-                            _wordsExpanded = !_wordsExpanded;
-                          });
-                        },
-                        child: _buildWordsGrid(referenceAsync, wordCards),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -493,54 +689,133 @@ class _DetailPageState extends ConsumerState<DetailPage>
     );
   }
 
-  Widget _buildTopActionBar(CharacterEntry entry) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: const Color(0xFFEFDCDC),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
+  Widget _buildQueueStrip(String currentChar) {
+    return SizedBox(
+      height: 38,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
         children: <Widget>[
-          IconButton(
-            tooltip: '朗读',
-            onPressed: () => _speakCharacter(entry),
-            icon: const Icon(
-              Icons.volume_up_rounded,
-              color: AppPalette.primaryBrown,
-              size: 32,
+          const Center(
+            child: Padding(
+              padding: EdgeInsets.only(right: 8),
+              child: Text(
+                '当前词组：',
+                style: TextStyle(fontSize: 13, color: Color(0xFF7B6565)),
+              ),
             ),
           ),
-          // 会员入口在业务定义明确前先隐藏, 避免不可完成的占位点击。
-          IconButton(
-            tooltip: '屏幕亮度',
-            onPressed: _showBrightnessSheet,
-            icon: const Icon(
-              Icons.wb_sunny_outlined,
-              color: AppPalette.textMain,
-              size: 31,
+          for (final ch in _queue)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: ChoiceChip(
+                label: Text(ch),
+                selected: ch == currentChar,
+                visualDensity: VisualDensity.compact,
+                onSelected: (_) {
+                  if (ch == currentChar) {
+                    return;
+                  }
+                  Navigator.of(context).pushReplacementNamed(
+                    AppRouter.detailRouteFor(ch),
+                    arguments: DetailRouteArgs(char: ch, queue: _queue),
+                  );
+                },
+              ),
             ),
-          ),
-          IconButton(
-            tooltip: '田字格模式',
-            onPressed: () => _showSnack('田字格模式切换将在后续版本开放'),
-            icon: const Icon(
-              Icons.copy_all_outlined,
-              color: AppPalette.textMain,
-              size: 30,
-            ),
-          ),
-          IconButton(
-            tooltip: '设置',
-            onPressed: () => _showSnack('设置面板将在后续版本开放'),
-            icon: const Icon(
-              Icons.settings_rounded,
-              color: AppPalette.textMain,
-              size: 31,
-            ),
-          ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStrokeStatusLine({
+    required int currentIndex,
+    required bool completed,
+    required int totalStrokes,
+    required List<String> strokeNames,
+  }) {
+    final String text;
+    if (totalStrokes <= 0) {
+      text = '暂无笔画数据';
+    } else if (completed) {
+      text = '共 $totalStrokes 笔 · 已完成';
+    } else {
+      final safeIdx = currentIndex.clamp(0, totalStrokes - 1);
+      final name = safeIdx < strokeNames.length
+          ? strokeNames[safeIdx]
+          : '第${safeIdx + 1}笔';
+      text = '第 ${safeIdx + 1} / $totalStrokes 笔 · $name';
+    }
+    return Text(
+      text,
+      textAlign: TextAlign.center,
+      style: const TextStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        color: AppPalette.primaryBrownDark,
+      ),
+    );
+  }
+
+  Widget _buildTopActionBar(CharacterEntry entry) {
+    return Material(
+      color: const Color(0xFFEFDCDC),
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceAround,
+          children: <Widget>[
+            IconButton(
+              tooltip: '朗读',
+              onPressed: () => _speakCharacter(entry),
+              icon: const Icon(
+                Icons.volume_up_rounded,
+                color: AppPalette.primaryBrown,
+                size: 32,
+              ),
+            ),
+            // 会员入口在业务定义明确前先隐藏, 避免不可完成的占位点击。
+            IconButton(
+              tooltip: '屏幕亮度',
+              onPressed: _showBrightnessSheet,
+              icon: const Icon(
+                Icons.wb_sunny_outlined,
+                color: AppPalette.textMain,
+                size: 31,
+              ),
+            ),
+            Consumer(
+              builder: (context, ref, _) {
+                final mode =
+                    ref.watch(appSettingsProvider.select((s) => s.guideMode));
+                final icon = switch (mode) {
+                  GridGuideMode.tian => Icons.grid_on_rounded,
+                  GridGuideMode.mi => Icons.grid_4x4_rounded,
+                  GridGuideMode.none => Icons.crop_square_rounded,
+                };
+                return IconButton(
+                  tooltip: '切换书写格',
+                  onPressed: () {
+                    final next = mode.next;
+                    ref.read(appSettingsProvider.notifier).cycleGuideMode();
+                    _showSnack('已切换为${next.label}');
+                  },
+                  icon: Icon(icon, color: AppPalette.textMain, size: 30),
+                );
+              },
+            ),
+            IconButton(
+              tooltip: '设置',
+              onPressed: _showSettingsSheet,
+              icon: const Icon(
+                Icons.settings_rounded,
+                color: AppPalette.textMain,
+                size: 31,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -667,6 +942,7 @@ class _DetailPageState extends ConsumerState<DetailPage>
     CharacterEntry entry,
     List<String> definitions,
     AsyncValue<CharReference>? referenceAsync,
+    List<WordCard> wordCards,
   ) {
     final zhDefinition = referenceAsync?.valueOrNull?.definition;
     final referenceFailed = referenceAsync?.hasError ?? false;
@@ -694,14 +970,34 @@ class _DetailPageState extends ConsumerState<DetailPage>
             ),
           ),
         ] else if (zhDefinition != null && zhDefinition.isNotEmpty) ...<Widget>[
-          Text(
-            '• $zhDefinition',
-            style: const TextStyle(fontSize: 17, height: 1.65),
-          ),
-          const SizedBox(height: 10),
+          for (final formattedZh in <FormattedDefinition>[
+            formatChineseDefinition(entry.char, zhDefinition),
+          ]) ...<Widget>[
+            for (final line in formattedZh.summaryLines)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(
+                  line,
+                  style: const TextStyle(fontSize: 16, height: 1.6),
+                ),
+              ),
+            if (formattedZh.etymology case final etymology?)
+              Padding(
+                padding: const EdgeInsets.only(top: 2, bottom: 8),
+                child: Text(
+                  '字源：$etymology',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    height: 1.5,
+                    color: Color(0xFF6A5656),
+                  ),
+                ),
+              ),
+          ],
+          const SizedBox(height: 4),
         ] else ...<Widget>[
           Text(
-            '• ${_buildExplanation(entry, _resolveWordCards(entry, null))}',
+            '• ${_buildExplanation(entry, wordCards)}',
             style: const TextStyle(fontSize: 17, height: 1.65),
           ),
           const SizedBox(height: 10),
@@ -758,8 +1054,13 @@ class _DetailPageState extends ConsumerState<DetailPage>
               style: TextStyle(fontSize: 13, color: Color(0xFF9A8A8A)),
             ),
           ),
-          GestureDetector(
-            onTap: () => ref.refresh(referenceForCharProvider(char)),
+          TextButton(
+            onPressed: () => ref.refresh(referenceForCharProvider(char)),
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
             child: const Text(
               '重试',
               style: TextStyle(
@@ -775,7 +1076,12 @@ class _DetailPageState extends ConsumerState<DetailPage>
   }
 
   Widget _buildWordsGrid(
-      AsyncValue<CharReference>? wordsAsync, List<WordCard> words) {
+    String char,
+    AsyncValue<CharReference>? wordsAsync,
+    List<WordCard> words,
+  ) {
+    final showErrorHint =
+        (wordsAsync?.hasError ?? false) && !_explanationExpanded;
     if (wordsAsync?.isLoading ?? false) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 18),
@@ -789,67 +1095,84 @@ class _DetailPageState extends ConsumerState<DetailPage>
       );
     }
     if (words.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 18),
-        child: Center(
-          child: Text(
-            '词库建设中，敬请期待',
-            style: TextStyle(fontSize: 15, color: Color(0xFF9A8A8A)),
-          ),
-        ),
-      );
-    }
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: words.length,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 10,
-        childAspectRatio: 1.35,
-      ),
-      itemBuilder: (context, index) {
-        final card = words[index];
-        final pinyin = card.pinyin;
-        return InkWell(
-          onTap: () => _speakText(card.word),
-          borderRadius: BorderRadius.circular(10),
-          child: Ink(
-            decoration: BoxDecoration(
-              color: const Color(0xFFFFF7F7),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFFD6BEBE)),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  if (pinyin != null)
-                    Text(
-                      pinyin,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFF7B6565),
-                        fontSize: 13,
-                      ),
-                    ),
-                  if (pinyin != null) const SizedBox(height: 6),
-                  Text(
-                    card.word,
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
+      return Column(
+        children: <Widget>[
+          if (showErrorHint) _referenceFailureHint(char),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 18),
+            child: Center(
+              child: Text(
+                '词库建设中，敬请期待',
+                style: TextStyle(fontSize: 15, color: Color(0xFF9A8A8A)),
               ),
             ),
           ),
-        );
-      },
+        ],
+      );
+    }
+    return Column(
+      children: <Widget>[
+        if (showErrorHint) _referenceFailureHint(char),
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: words.length,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            crossAxisSpacing: 8,
+            mainAxisSpacing: 10,
+            childAspectRatio: 1.35,
+          ),
+          itemBuilder: (context, index) {
+            final card = words[index];
+            final pinyin = card.pinyin;
+            return Semantics(
+              label: '朗读 ${card.word}',
+              button: true,
+              excludeSemantics: true,
+              onTap: () => _speakText(card.word),
+              child: InkWell(
+                onTap: () => _speakText(card.word),
+                borderRadius: BorderRadius.circular(10),
+                child: Ink(
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF7F7),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFD6BEBE)),
+                  ),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        if (pinyin != null)
+                          Text(
+                            pinyin,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFF7B6565),
+                              fontSize: 13,
+                            ),
+                          ),
+                        if (pinyin != null) const SizedBox(height: 6),
+                        Text(
+                          card.word,
+                          style: const TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
     );
   }
 
@@ -908,6 +1231,126 @@ class _DetailPageState extends ConsumerState<DetailPage>
     );
   }
 
+  void _showSettingsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (context) => Consumer(
+        builder: (context, ref, _) {
+          final settings = ref.watch(appSettingsProvider);
+          final settingsCtrl = ref.read(appSettingsProvider.notifier);
+          final brightness = ref.watch(brightnessProvider);
+          final brightnessCtrl = ref.read(brightnessProvider.notifier);
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  const Text(
+                    '设置',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    '书写格样式',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: <Widget>[
+                      for (final mode in GridGuideMode.values)
+                        ChoiceChip(
+                          label: Text(mode.label),
+                          selected: settings.guideMode == mode,
+                          onSelected: (_) => settingsCtrl.setGuideMode(mode),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('进入详情页自动播放'),
+                    value: settings.autoPlay,
+                    onChanged: settingsCtrl.setAutoPlay,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('循环播放'),
+                    value: settings.loopPlay,
+                    onChanged: (value) {
+                      settingsCtrl.setLoopPlay(value);
+                      final key = _currentPlayerKey();
+                      if (key == null) {
+                        return;
+                      }
+                      final player =
+                          ref.read(strokePlayerProvider(key).notifier);
+                      player.setLoop(value);
+                      if (value &&
+                          ref.read(strokePlayerProvider(key)).completed) {
+                        player.replay();
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    '默认播放速度',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    children: <Widget>[
+                      for (final (speedPreset, label) in PlaybackSpeeds.presets)
+                        ChoiceChip(
+                          label: Text(label),
+                          selected:
+                              (settings.defaultSpeed - speedPreset).abs() < 0.01,
+                          onSelected: (_) {
+                            settingsCtrl.setDefaultSpeed(speedPreset);
+                            _currentPlayer()?.setSpeed(speedPreset);
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: <Widget>[
+                      const Text(
+                        '屏幕亮度',
+                        style: TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${(brightness * 100).round()}%',
+                        style: const TextStyle(color: AppPalette.primaryBrown),
+                      ),
+                    ],
+                  ),
+                  Slider(
+                    value: brightness,
+                    min: BrightnessController.min,
+                    max: BrightnessController.max,
+                    divisions: 14,
+                    onChanged: brightnessCtrl.set,
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   /// Depends on [isPlaying] and [speed] only — not on the per-frame
   /// progress — so the controls stay untouched while a stroke animates.
   Widget _buildPlayerControls({
@@ -945,19 +1388,24 @@ class _DetailPageState extends ConsumerState<DetailPage>
           ],
         ),
         const SizedBox(height: 8),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 6,
           children: <Widget>[
             for (final (speedPreset, label) in PlaybackSpeeds.presets)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                child: ChoiceChip(
-                  label: Text(label),
-                  selected: (speed - speedPreset).abs() < 0.01,
-                  onSelected: (_) => controller.setSpeed(speedPreset),
-                  visualDensity: VisualDensity.compact,
-                ),
+              ChoiceChip(
+                label: Text(label),
+                selected: (speed - speedPreset).abs() < 0.01,
+                onSelected: (_) => controller.setSpeed(speedPreset),
+                visualDensity: VisualDensity.compact,
               ),
+            ActionChip(
+              avatar: const Icon(Icons.replay_rounded, size: 16),
+              label: const Text('重播'),
+              onPressed: controller.replay,
+              visualDensity: VisualDensity.compact,
+            ),
           ],
         ),
       ],
@@ -1092,8 +1540,11 @@ class _DetailPageState extends ConsumerState<DetailPage>
     String? zhDefinition,
   ) {
     final strokeNames = _resolveStrokeNames(entry);
+    final formattedZh = zhDefinition != null && zhDefinition.isNotEmpty
+        ? formatChineseDefinition(entry.char, zhDefinition)
+        : null;
     final definitions = <String>[
-      if (zhDefinition != null && zhDefinition.isNotEmpty) zhDefinition,
+      if (formattedZh != null) ...formattedZh.fullLines,
       ..._resolveDefinitions(entry),
     ];
 
@@ -1203,11 +1654,10 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: AppPalette.surfacePink,
-        borderRadius: BorderRadius.circular(14),
-      ),
+    return Material(
+      color: AppPalette.surfacePink,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
       child: Column(
         children: <Widget>[
           InkWell(

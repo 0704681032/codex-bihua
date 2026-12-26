@@ -4,9 +4,13 @@ import '../../features/detail/presentation/detail_page.dart';
 import '../../features/home/presentation/home_page.dart';
 
 class DetailRouteArgs {
-  const DetailRouteArgs({required this.char});
+  const DetailRouteArgs({
+    required this.char,
+    this.queue = const <String>[],
+  });
 
   final String char;
+  final List<String> queue;
 }
 
 class AppRouter {
@@ -26,9 +30,10 @@ class AppRouter {
       final args = settings.arguments;
       final fromArgs = args is DetailRouteArgs && args.char.trim().isNotEmpty;
       final char = fromArgs ? args.char.trim() : _charFromRouteName(name);
+      final queue = fromArgs ? args.queue : const <String>[];
       if (char != null && char.isNotEmpty) {
         return MaterialPageRoute<void>(
-          builder: (_) => DetailPage(char: char),
+          builder: (_) => DetailPage(char: char, queue: queue),
           settings: settings,
         );
       }

@@ -66,6 +66,7 @@ ThemeData buildAppTheme() {
       backgroundColor: AppPalette.pageBg,
       foregroundColor: AppPalette.textMain,
       elevation: 0,
+      scrolledUnderElevation: 0,
       centerTitle: true,
       systemOverlayStyle: statusOverlayStyle,
       titleTextStyle: TextStyle(

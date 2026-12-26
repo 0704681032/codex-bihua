@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../../core/application/app_settings_controller.dart';
 import '../../../../core/theme/app_theme.dart';
 import '../../../../core/widgets/dashed_line.dart' as dashed;
 import '../../../dictionary/domain/character_entry.dart';
@@ -14,10 +15,12 @@ class StrokeCanvas extends StatefulWidget {
     super.key,
     required this.entry,
     required this.playerState,
+    this.guideMode = GridGuideMode.tian,
   });
 
   final CharacterEntry entry;
   final StrokePlayerState playerState;
+  final GridGuideMode guideMode;
 
   @override
   State<StrokeCanvas> createState() => _StrokeCanvasState();
@@ -57,6 +60,7 @@ class _StrokeCanvasState extends State<StrokeCanvas> {
               geometry: _geometry,
               flipYAxis: widget.entry.flipYAxis,
               state: widget.playerState,
+              guideMode: widget.guideMode,
             ),
           ),
         ),
@@ -70,6 +74,7 @@ class _StrokeCanvasPainter extends CustomPainter {
     required this.geometry,
     required this.flipYAxis,
     required this.state,
+    required this.guideMode,
   });
 
   static const double _viewBoxSize = 1024;
@@ -77,6 +82,7 @@ class _StrokeCanvasPainter extends CustomPainter {
   final StrokeGeometry geometry;
   final bool flipYAxis;
   final StrokePlayerState state;
+  final GridGuideMode guideMode;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -261,6 +267,10 @@ class _StrokeCanvasPainter extends CustomPainter {
   }
 
   void _drawGuide(Canvas canvas, Size size) {
+    if (guideMode == GridGuideMode.none) {
+      return;
+    }
+
     final guidePaint = Paint()
       ..color = AppPalette.guideRed.withValues(alpha: 0.8)
       ..strokeWidth = 3;
@@ -272,6 +282,16 @@ class _StrokeCanvasPainter extends CustomPainter {
         canvas, Offset(midX, 0), Offset(midX, size.height), guidePaint);
     dashed.drawDashedLine(
         canvas, Offset(0, midY), Offset(size.width, midY), guidePaint);
+
+    if (guideMode == GridGuideMode.mi) {
+      final diagPaint = Paint()
+        ..color = AppPalette.guideRed.withValues(alpha: 0.45)
+        ..strokeWidth = 2;
+      dashed.drawDashedLine(
+          canvas, Offset.zero, Offset(size.width, size.height), diagPaint);
+      dashed.drawDashedLine(
+          canvas, Offset(size.width, 0), Offset(0, size.height), diagPaint);
+    }
   }
 
   @override
@@ -281,6 +301,7 @@ class _StrokeCanvasPainter extends CustomPainter {
     // an equal state must not repaint.
     return !identical(oldDelegate.geometry, geometry) ||
         oldDelegate.flipYAxis != flipYAxis ||
+        oldDelegate.guideMode != guideMode ||
         oldDelegate.state != state;
   }
 }

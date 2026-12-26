@@ -91,6 +91,12 @@ void syncHomeUrl() {
   _pushUrl('#/');
 }
 
+/// 生成可用于分享的完整详情页 URL（Web 端）。
+String? buildDetailShareUrl(String char) {
+  final loc = web.window.location;
+  return '${loc.origin}${loc.pathname}#/detail/${Uri.encodeComponent(char)}';
+}
+
 /// 标签页标题。`MaterialApp.title` 只在启动时设一次，不会跟着路由变。
 void setDocumentTitle(String title) {
   web.document.title = title;
