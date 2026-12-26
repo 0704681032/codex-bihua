@@ -58,6 +58,27 @@ void main() {
     final toneMarked = words['马']!
         .any((e) => RegExp(r'[āáǎàēéěèīíǐìōóǒòūúǔù]').hasMatch((e as List)[1] as String));
     expect(toneMarked, isTrue);
+
+    // Regression: 'iu' marks 'u' (never 'i'), 'u:' converts to 'ü', no raw digits.
+    final badIu = RegExp(r'[īíǐì]u\b', caseSensitive: false);
+    final rawToneDigit = RegExp(r'[a-zA-ZüÜ:]+[1-5]\b');
+    for (final entry in words.entries) {
+      for (final item in entry.value as List<dynamic>) {
+        final py = (item as List<dynamic>)[1] as String;
+        expect(badIu.hasMatch(py), isFalse, reason: '${entry.key} iu 标调错误: $py');
+        expect(py.toLowerCase().contains('u:'), isFalse,
+            reason: '${entry.key} u: 未转 ü: $py');
+        expect(rawToneDigit.hasMatch(py), isFalse,
+            reason: '${entry.key} 残留数字声调: $py');
+      }
+    }
+
+    bool hasPinyin(String char, String target) => (words[char] as List<dynamic>)
+        .any((e) => ((e as List<dynamic>)[1] as String).contains(target));
+    expect(hasPinyin('永', 'jiǔ'), isTrue);
+    expect(hasPinyin('丘', 'qiū'), isTrue);
+    expect(hasPinyin('女', 'nǚ'), isTrue);
+    expect(hasPinyin('绿', 'lǜ'), isTrue);
   });
 
   test('definitions dataset carries Chinese explanations', () {
@@ -91,11 +112,19 @@ void main() {
         final payload = decoded[char] as Map<dynamic, dynamic>;
         if (payload.containsKey('w')) {
           charsWithWords += 1;
+          final badIu = RegExp(r'[īíǐì]u\b', caseSensitive: false);
+          final rawToneDigit = RegExp(r'[a-zA-ZüÜ:]+[1-5]\b');
           for (final item in payload['w'] as List<dynamic>) {
             final pair = item as List<dynamic>;
             expect(pair, hasLength(2));
             expect(pair[0] as String, contains(char as String));
-            expect(pair[1] as String, isNotEmpty);
+            final py = pair[1] as String;
+            expect(py, isNotEmpty);
+            expect(badIu.hasMatch(py), isFalse, reason: '$char 分片 iu 标调错误: $py');
+            expect(py.toLowerCase().contains('u:'), isFalse,
+                reason: '$char 分片 u: 未转 ü: $py');
+            expect(rawToneDigit.hasMatch(py), isFalse,
+                reason: '$char 分片残留数字声调: $py');
           }
         }
         if (payload.containsKey('d')) {
